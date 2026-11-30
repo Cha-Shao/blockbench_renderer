@@ -168,14 +168,18 @@ export class RenderSession {
     }
   }
   setEnvironmentOptions(options) {
+    const worldChanged=Number(options.world??this.options.world)!==Number(this.options.world);
     this.options={...this.options,...options};
-    const previous=this.rawEnvironment,preview=this.previewEnvironmentTarget;
-    this.rawEnvironment=this.keep(environment(Number(options.world)||0));
-    const generator=new T.PMREMGenerator(this.renderer);
-    this.previewEnvironmentTarget=this.keep(generator.fromEquirectangular(this.rawEnvironment));generator.dispose();
-    this.previewEnvironment=this.previewEnvironmentTarget.texture;
-    this.scene.environment=this.mode==='high'?this.rawEnvironment:this.previewEnvironment;
-    this.scene.background=options.transparent?null:new T.Color('#252a35');
+    let previous,preview;
+    if(worldChanged){
+      previous=this.rawEnvironment;preview=this.previewEnvironmentTarget;
+      this.rawEnvironment=this.keep(environment(Number(this.options.world)||0));
+      const generator=new T.PMREMGenerator(this.renderer);
+      this.previewEnvironmentTarget=this.keep(generator.fromEquirectangular(this.rawEnvironment));generator.dispose();
+      this.previewEnvironment=this.previewEnvironmentTarget.texture;
+      this.scene.environment=this.mode==='high'?this.rawEnvironment:this.previewEnvironment;
+    }
+    this.scene.background=this.options.transparent?null:new T.Color('#252a35');
     if(this.mode==='high')this.pathTracer?.updateEnvironment();
     for(const resource of [previous,preview])if(resource){resource.dispose();this.resources.delete(resource);}
     this.reset();

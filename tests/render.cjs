@@ -33,6 +33,16 @@ const server = http.createServer((req,res)=>{res.setHeader('Content-Type','text/
   const high=await page.evaluate(()=>session.getPNG());fs.writeFileSync('tests/high.png',Buffer.from(high.split(',')[1],'base64'));
   for(const file of ['low','high']){const image=PNG.sync.read(fs.readFileSync('tests/'+file+'.png')); const values=new Set();for(let i=0;i<image.data.length;i+=4)values.add(image.data[i]);assert.ok(values.size>20,file+' output must contain rendered shading');}
   assert.notEqual(low,high,'engines must produce different images');
+  const transparentCheck=await page.evaluate(()=>{
+    const environment=session.rawEnvironment,preview=session.previewEnvironmentTarget,scene=session.scene,tracer=session.pathTracer;
+    session.setEnvironmentOptions({transparent:true});
+    const transparent=scene.background===null&&tracer._pathTracer.material.backgroundAlpha===0;
+    session.setEnvironmentOptions({transparent:false});
+    return transparent&&scene.background.isColor&&tracer._pathTracer.material.backgroundAlpha===1&&environment===session.rawEnvironment&&preview===session.previewEnvironmentTarget&&scene===session.scene&&tracer===session.pathTracer;
+  });
+  assert.equal(transparentCheck,true,'background toggle must reuse lighting resources');
+  await page.waitForFunction(()=>session.pathTracer.samples>=1||session.failed,{timeout:120000});
+  assert.equal(await page.evaluate(()=>session.failed),false);
   await page.evaluate(()=>{session.setMode('low');session.setSize(160,128);session.reset();});
   await page.waitForFunction(()=>session.canvas.width===160&&!session.dirty);
   assert.equal(await page.evaluate(()=>session.renderer.info.render.triangles>0),true);

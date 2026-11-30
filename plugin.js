@@ -44,6 +44,7 @@
    };
  }
  function getNativeRuntime(){if(!nativeRuntime){const runtime = NATIVE_RENDERER;nativeRuntime=runtime;}return nativeRuntime;}
+ let renderSettingsPanel;
  let actions = [], panel, box, timer, originalEdit, originalInit, processHandle, originalColorPicker;
  const paintSliders = {};
  let writing = false, lightPreview, renderWindow, pluginInstance, fileSystem;
@@ -154,36 +155,32 @@
    rememberRenderSize(renderWindow.forms[1].getResult());
    rememberRenderCamera();
    renderWindow.layoutObserver?.disconnect();
-   clearTimeout(renderWindow.refreshTimer); renderWindow.session?.dispose(); renderWindow.forms?.forEach(f => f.delete()); renderWindow.dialog?.hide();
+   clearTimeout(renderWindow.refreshTimer); renderWindow.session?.dispose(); renderWindow.forms?.forEach(f => f.delete()); renderWindow.host?.remove(); renderSettingsPanel?.node.replaceChildren();
    pluginInstance.renderSession = null; renderWindow = null;
  }
  function nativeRender(mode = 'high') {
    if (!Project) return;
-   if (renderWindow) { renderWindow.dialog.show(); return; }
+   if (renderWindow) return;
    const runtime = getNativeRuntime();
    const initialScene=exportScene();
    if(validRenderCamera(Project.pbr_render_camera))initialScene.camera=JSON.parse(JSON.stringify(Project.pbr_render_camera));
    const initialCamera=initialScene.camera;
    const root = document.createElement('div'); root.className = 'pbr_render_layout';
    root.innerHTML = `<style>
-     #pbr_native_render {display:flex;flex-direction:column;box-sizing:border-box;max-width:100vw;max-height:100vh}
-     #pbr_native_render > .dialog_handle,#pbr_native_render > .dialog_buttons {flex:none}
-     #pbr_native_render > .dialog_wrapper {display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;overflow:hidden}
-     #pbr_native_render .dialog_content {display:flex;flex:1;min-width:0;min-height:0;overflow:hidden;padding:0;margin:0;max-height:none;height:auto}
-     #pbr_native_render .dialog_wrapper > .button_bar {flex:none;margin:0;padding:8px 12px}
-     #pbr_native_render .pbr_render_layout {padding:12px;box-sizing:border-box;display:grid;grid-template-columns:180px minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:20px;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden}
-     #pbr_native_render .pbr_settings {display:flex;flex-direction:column;gap:22px;min-width:0;min-height:0;overflow:auto}
-     #pbr_native_render .pbr_section {display:flex;flex-direction:column;gap:12px}
-     #pbr_native_render .pbr_section h3 {font-size:14px;font-weight:600;margin:0;padding-bottom:8px;border-bottom:1px solid var(--color-border)}
-     #pbr_native_render .pbr_settings .form_bar {margin-bottom:12px}
-     #pbr_native_render .pbr_settings .numeric_input,#pbr_native_render .pbr_settings .bb-select {width:100%;max-width:100%;box-sizing:border-box}
+     #pbr_native_render {position:absolute;inset:0;z-index:10;display:flex;flex-direction:column;box-sizing:border-box;background:var(--color-back);overflow:hidden}
+     #pbr_native_render .pbr_render_layout {padding:12px;box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:20px;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden}
+     #panel_pbr_render_settings .pbr_settings {display:flex;flex-direction:column;gap:22px;padding:12px;min-width:0;min-height:0;overflow:auto}
+     #panel_pbr_render_settings .pbr_section {display:flex;flex-direction:column;gap:12px}
+     #panel_pbr_render_settings .pbr_section h3 {font-size:14px;font-weight:600;margin:0;padding-bottom:8px;border-bottom:1px solid var(--color-border)}
+     #panel_pbr_render_settings .pbr_settings .form_bar {margin-bottom:12px}
+     #panel_pbr_render_settings .pbr_settings .numeric_input,#panel_pbr_render_settings .pbr_settings .bb-select {width:100%;max-width:100%;box-sizing:border-box}
      #pbr_native_render .pbr_preview {min-width:0;min-height:0;display:grid;grid-template-rows:20px minmax(0,1fr) auto;gap:10px;overflow:hidden}
      #pbr_native_render [name=status] {min-width:0;font-size:12px;color:var(--color-subtle_text);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
      #pbr_native_render [name=viewport] {min-width:0;min-height:0;position:relative;background:repeating-conic-gradient(#333 0% 25%,#3b3b3b 0% 50%) 0/20px 20px;display:flex;align-items:center;justify-content:center;overflow:hidden}
      #pbr_native_render canvas {display:block;flex:none;touch-action:none}
      #pbr_native_render .pbr_buttons {display:flex;flex-wrap:wrap;gap:8px;min-width:0}
+     #pbr_native_render .pbr_buttons button[aria-pressed="true"] {background:var(--color-accent);color:var(--color-accent_text)}
      #pbr_native_render .pbr_buttons button {flex:1 1 80px;min-width:0;min-height:30px}
-     @media(max-width:650px) {#pbr_native_render .pbr_render_layout {grid-template-columns:140px minmax(0,1fr);gap:12px}}
    </style>
    <aside class="pbr_settings">
      <section class="pbr_section" name="render"><h3>渲染</h3>
@@ -196,7 +193,7 @@
      </section>
    </aside>
    <main class="pbr_preview"><div name="status"></div><div name="viewport"><canvas></canvas></div>
-     <div class="pbr_buttons"><button name="pause">暂停</button><button name="reset">重新采样</button><button name="export">导出 PNG</button></div>
+     <div class="pbr_buttons"><button name="pause">暂停</button><button name="export">导出 PNG</button></div>
    </main>`;
    const forms = [new InputForm({
      samples: {label: '采样次数', type: 'select', full_width: true, options: {'20':'20','32':'32','128':'128','512':'512','1024':'1024'}, value: '128'},
@@ -212,22 +209,24 @@
      focal_length:{label:'焦距（mm）',description:'按全画幅 36×24 mm 换算，使用 24 mm 画幅高度',type:'number',min:1,max:1000,step:1,value:Number((24/(2*Math.tan(initialCamera.fov*Math.PI/360))).toFixed(2)),condition:result=>result.projection==='perspective'}
    })];
    ['render','output','environment','camera'].forEach((name,i) => root.querySelector('[name=' + name + ']').append(forms[i].node));
+   const settings=root.querySelector('.pbr_settings');renderSettingsPanel.node.replaceChildren(settings);renderSettingsPanel.update();
    const status = root.querySelector('[name=status]');
-   const dialog = new Dialog({id: 'pbr_native_render', title: '渲染', width: Math.min(1280,window.innerWidth-80), resizable:true, lines: [], buttons: [], onConfirm: closeRenderWindow, onCancel: closeRenderWindow});
-   dialog.show();dialog.object.style.height=Math.min(850,window.innerHeight-60)+'px'; dialog.object.querySelector('.dialog_content').append(root);
+   const host=document.createElement('div');host.id='pbr_native_render';host.append(root);document.querySelector('#center').append(host);
    let session;
    try { session = new runtime.RenderSession(root.querySelector('canvas'), s => status.textContent = s,(state,error)=>{const bar=forms[0].form_data.denoise.bar,label=bar.querySelector('.name_space_left');if(label)label.textContent=({idle:'降噪（OIDN Small）',loading:'降噪（加载中）',running:'降噪（处理中）',ready:'降噪（完成）',error:'降噪（不可用）'})[state];bar.title=error||'OIDN Small · HDR + 底色 + 法线';}); }
-   catch (e) { status.textContent = '无法创建 GPU 渲染器：' + e.message; return; }
-   renderWindow = {dialog, session, root, forms,project:Project}; pluginInstance.renderSession = session;
+   catch (e) { host.remove();forms.forEach(f=>f.delete());notify('无法创建 GPU 渲染器：' + e.message); return; }
+   renderWindow = {host, session, root, forms,project:Project}; pluginInstance.renderSession = session;
    const viewport=root.querySelector('[name=viewport]'),canvas=root.querySelector('canvas');
    const fitPreview=()=>{const output=forms[1].getResult(),aspect=Number(output.width)/Number(output.height),width=Math.max(1,Math.min(viewport.clientWidth,viewport.clientHeight*aspect));canvas.style.width=width+'px';canvas.style.height=width/aspect+'px';};
    const layoutObserver=new ResizeObserver(fitPreview);layoutObserver.observe(viewport);layoutObserver.observe(canvas);renderWindow.layoutObserver=layoutObserver;
    fitPreview();
+   const syncPause=()=>{const button=root.querySelector('[name=pause]');button.textContent=session.paused?'继续':'暂停';button.setAttribute('aria-pressed',String(!!session.paused));};
+   syncPause();
    const options = () => { const v = Object.assign({}, ...forms.map(f => f.getResult())); return {...v, mode:'high', samples:Number(v.samples)}; };
    let loading = false;
    const refresh = async () => {
      if (loading) return;
-     loading = true; root.querySelector('.pbr_settings').inert = true; root.querySelectorAll('button').forEach(el => el.disabled = true);
+     loading = true; settings.inert = true; root.querySelectorAll('button').forEach(el => el.disabled = true);
      try {
        const data=exportScene(),camera=session.getCameraState()||initialCamera;
        data.camera={...camera,fov:2*Math.atan(24/(2*(Number(forms[3].getResult().focal_length)||29)))*180/Math.PI};
@@ -236,14 +235,13 @@
        session.controls.addEventListener('change',()=>rememberRenderCamera());
      }
      catch (e) { status.textContent = '渲染准备失败：' + e.message; }
-     finally { loading = false; root.querySelector('.pbr_settings').inert = false; root.querySelectorAll('button').forEach(el => el.disabled = false); root.querySelector('[name=pause]').textContent = '暂停'; }
+     finally { loading = false; settings.inert = false; root.querySelectorAll('button').forEach(el => el.disabled = false); syncPause(); }
    };
-   forms[0].on('change', ({changed_keys = []}) => { if (loading) return; if (changed_keys.includes('samples')) { session.samplesGoal = options().samples; session.reset(); root.querySelector('[name=pause]').textContent = '暂停'; } if(changed_keys.includes('denoise'))session.setDenoise(options().denoise); });
-   forms[1].on('change', () => { if (loading) return; const o=options(); rememberRenderSize(o); session.setSize(o.width,o.height); fitPreview();session.reset(); });
-   forms[2].on('change', () => { if (loading) return; clearTimeout(renderWindow.refreshTimer); renderWindow.refreshTimer=setTimeout(()=>{session.setEnvironmentOptions(options());root.querySelector('[name=pause]').textContent='暂停';},200); });
-   forms[3].on('change',()=>{if(loading)return;session.setCameraOptions(forms[3].getResult());rememberRenderCamera();root.querySelector('[name=pause]').textContent='暂停';});
-   root.querySelector('[name=reset]').onclick = () => { session.reset(); root.querySelector('[name=pause]').textContent = '暂停'; };
-   root.querySelector('[name=pause]').onclick = e => { session.paused = !session.paused; e.target.textContent = session.paused ? '继续' : '暂停'; };
+   forms[0].on('change', ({changed_keys = []}) => { if (loading) return; if (changed_keys.includes('samples')) { session.samplesGoal = options().samples; session.reset(); syncPause(); } if(changed_keys.includes('denoise'))session.setDenoise(options().denoise); });
+   forms[1].on('change', () => { if (loading) return; const o=options(); rememberRenderSize(o); session.setSize(o.width,o.height); fitPreview();session.reset();syncPause(); });
+   forms[2].on('change', () => { if (loading) return; clearTimeout(renderWindow.refreshTimer); renderWindow.refreshTimer=setTimeout(()=>{session.setEnvironmentOptions(options());syncPause();},200); });
+   forms[3].on('change',()=>{if(loading)return;session.setCameraOptions(forms[3].getResult());rememberRenderCamera();syncPause();});
+   root.querySelector('[name=pause]').onclick = e => { session.paused = !session.paused; syncPause(); };
    root.querySelector('[name=export]').onclick = () => { try { Blockbench.export({type: 'PNG', extensions: ['png'], savetype: 'image', name: baseName({name: Project.name || 'render'}) + '_' + session.mode, content: session.getPNG()}); } catch (e) { notify(e.message); } };
    refresh();
  }
@@ -392,8 +390,10 @@ s.render.filepath=d['output']; bpy.ops.wm.save_as_mainfile(filepath=d['output']+
    refreshLights(); on('select_project', refreshLights); on('new_project', refreshLights); on('load_project', refreshLights);
    on('select_mode', () => { if (lightPreview) lightPreview.visible = Modes.selected?.id === 'edit'; });
    function action(id, name, icon, click, condition, keybind) { const a = new Action(id, {name, icon, click, condition, keybind}); actions.push(a); MenuBar.addAction(a, 'tools'); }
-   action('cycles_render_image', '渲染', 'photo_camera', () => nativeRender('high'), () => !!Project, new Keybind({key:123}));
+   renderSettingsPanel=new Panel('pbr_render_settings',{name:'渲染设置',icon:'tune',condition:()=>Modes.selected?.id==='pbr_render',default_position:{slot:'right_bar'},growable:true,resizable:true});
+   this.renderMode=new Mode('pbr_render',{name:'渲染',icon:'photo_camera',condition:()=>!!Project,hide_toolbars:true,hide_sidebars:false,selectElements:false,onSelect:()=>nativeRender('high'),onUnselect:closeRenderWindow});
+   action('cycles_render_image', '渲染', 'photo_camera', () => this.renderMode.select(), () => !!Project, new Keybind({key:123}));
  },
- onunload() { volumeSystem?.dispose();viewportSystem?.dispose();lightSystem?.dispose(); closeRenderWindow(); clearInterval(timer); box?.remove(); panel?.delete(); lightPreview?.parent?.remove(lightPreview); lightPreview?.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); actions.forEach(a => a.delete()); actions = []; listeners.forEach(([e,f]) => Blockbench.removeListener(e,f)); Painter.edit = originalEdit; Painter.colorPicker = originalColorPicker; UndoSystem.prototype.initEdit = originalInit; this.projectProperty?.delete();this.cameraProperty?.delete(); processHandle?.kill(); }
+ onunload() { this.renderMode?.delete(); renderSettingsPanel?.delete();renderSettingsPanel=null; volumeSystem?.dispose();viewportSystem?.dispose();lightSystem?.dispose(); closeRenderWindow(); clearInterval(timer); box?.remove(); panel?.delete(); lightPreview?.parent?.remove(lightPreview); lightPreview?.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); actions.forEach(a => a.delete()); actions = []; listeners.forEach(([e,f]) => Blockbench.removeListener(e,f)); Painter.edit = originalEdit; Painter.colorPicker = originalColorPicker; UndoSystem.prototype.initEdit = originalInit; this.projectProperty?.delete();this.cameraProperty?.delete(); processHandle?.kill(); }
  });
 })();

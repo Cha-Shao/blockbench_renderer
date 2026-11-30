@@ -9,12 +9,13 @@ function installVolumeSystem() {
       extend(data){for(const p of Object.values(Volume.properties))p.merge(this,data);this.sanitizeName();return this;}
     };
     Volume.properties={};Volume.behavior={...Locator.behavior,resizable:true};
-    for(const [key,p] of Object.entries(Locator.properties))new Property(Volume,p.type,key,{default:key==='name'?'丁达尔效果盒':key==='export'?false:p.default});
+    for(const [key,p] of Object.entries(Locator.properties))new Property(Volume,p.type,key,{default:key==='name'?'雾气盒':key==='export'?false:p.default});
     for(const key of ['width','height','depth'])new Property(Volume,'number',key,{default:64});
-    new Property(Volume,'number','density',{default:0.15});
+    new Property(Volume,'number','density',{default:0.05});
     OutlinerElement.registerType(Volume,TYPE);
-    Volume.prototype.title='丁达尔效果盒';Volume.prototype.icon='deployed_code';
+    Volume.prototype.title='雾气盒';Volume.prototype.icon='deployed_code';
   }
+  Volume.properties.density.default=0.05;Volume.properties.name.default='雾气盒';Volume.prototype.title='雾气盒';
   Volume.prototype.buttons=Locator.prototype.buttons.filter(b=>b.id!=='export');
   Volume.prototype.getSize=function(axis){const a=[this.width,this.height,this.depth];return axis==null?a:a[axis];};
   Volume.prototype.size=function(axis){return this.getSize(axis);};
@@ -40,17 +41,17 @@ function installVolumeSystem() {
     remove(v){if(v.mesh?.volumeGuide){v.mesh.volumeGuide.geometry.dispose();v.mesh.volumeGuide.material.dispose();}v.mesh?.sprite?.material.dispose();NodePreviewController.prototype.remove.call(this,v);}
   });
   const selected=()=>Project?Volume.selected[0]:null;
-  const panel=new Panel('pbr_volume_properties',{name:'丁达尔效果盒',icon:'deployed_code',condition:()=>Modes.selected?.id==='edit'&&!!selected(),default_position:{slot:'right_bar'},growable:true});
+  const panel=new Panel('pbr_volume_properties',{name:'雾气盒',icon:'deployed_code',condition:()=>Modes.selected?.id==='edit'&&!!selected(),default_position:{slot:'right_bar'},growable:true});
   function refresh(){
     if(!Project||editing)return;
     panel.update();
     const v=selected(),key=v?JSON.stringify(v.getSaveCopy()):'';if(key===signature)return;signature=key;
     form?.delete();form=null;panel.node.replaceChildren();if(!v)return;
-    form=new InputForm({density:{label:'密度（每米）',type:'number',min:0,max:100,step:.01,value:v.density},...Object.fromEntries(['width','height','depth'].map((k,i)=>[k,{label:['宽','高','深'][i],type:'number',min:.01,value:v[k]}]))});panel.node.append(form.node);
+    form=new InputForm({density:{label:'密度（每米）',type:'number',min:0,max:100,step:.01,value:v.density}});panel.node.append(form.node);
     const hint=document.createElement('p');hint.textContent='将盒子覆盖光束经过的区域，在高精度光追渲染中显示体积散射。密度为 0 时关闭效果。';panel.node.append(hint);
-    form.on('change',({result,changed_keys=[]})=>{editing=true;try{Undo.initEdit({elements:[v]});for(const k of changed_keys)v[k]=Math.max(k==='density'?0:.01,Math.min(k==='density'?100:1e6,Number(result[k])||0));v.preview_controller.updateAll(v);Undo.finishEdit('调整丁达尔效果盒');Project.saved=false;signature=JSON.stringify(v.getSaveCopy());}finally{editing=false;}});
+    form.on('change',({result,changed_keys=[]})=>{editing=true;try{Undo.initEdit({elements:[v]});for(const k of changed_keys)v[k]=Math.max(k==='density'?0:.01,Math.min(k==='density'?100:1e6,Number(result[k])||0));v.preview_controller.updateAll(v);Undo.finishEdit('调整雾气盒');Project.saved=false;signature=JSON.stringify(v.getSaveCopy());}finally{editing=false;}});
   }
-  const add=new Action('pbr_add_volume',{name:'添加丁达尔效果盒',icon:'deployed_code',condition:()=>Modes.selected?.id==='edit',click(){const elements=[];Undo.initEdit({elements,outliner:true,selection:true});const v=new Volume({position:[0,24,0]}).addTo(Group.first_selected||Outliner.ROOT).init().select().createUniqueName();elements.push(v);Undo.finishEdit('添加丁达尔效果盒');updateSelection();refresh();}});
+  const add=new Action('pbr_add_volume',{name:'添加雾气盒',icon:'deployed_code',condition:()=>Modes.selected?.id==='edit',click(){const elements=[];Undo.initEdit({elements,outliner:true,selection:true});const v=new Volume({position:[0,24,0]}).addTo(Group.first_selected||Outliner.ROOT).init().select().createUniqueName();elements.push(v);Undo.finishEdit('添加雾气盒');updateSelection();refresh();}});
   BarItems.add_element.side_menu.addAction(add);Interface.Panels.outliner.menu.addAction(add,'add_element');
   Volume.prototype.menu=new Menu(['copy','duplicate','rename','toggle_visibility','delete']);
   for(const event of ['update_selection','finished_edit','undo','redo','select_project']){Blockbench.on(event,refresh);hooks.push([event,refresh]);}
