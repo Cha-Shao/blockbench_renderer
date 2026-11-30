@@ -24,7 +24,7 @@ function installPBRViewport(getLights) {
     environment=new THREE.CanvasTexture(canvas);environment.mapping=THREE.EquirectangularReflectionMapping;environment.encoding=THREE.sRGBEncoding;
     const generator=new THREE.PMREMGenerator(Preview.selected.renderer);environmentTarget=generator.fromEquirectangular(environment);generator.dispose();Canvas.scene.environment=environmentTarget.texture;
     lamps=new THREE.Group();lamps.no_export=true;Canvas.scene.add(lamps);
-    for(const p of Preview.all.filter(p=>!p.offscreen)){rendererState.set(p.renderer,{physical:p.renderer.physicallyCorrectLights,shadow:p.renderer.shadowMap.enabled});p.renderer.physicallyCorrectLights=true;p.renderer.shadowMap.enabled=true;}
+    for(const p of Preview.all.filter(p=>!p.offscreen)){rendererState.set(p.renderer,{physical:p.renderer.physicallyCorrectLights,shadow:p.renderer.shadowMap.enabled,encoding:p.renderer.outputEncoding,toneMapping:p.renderer.toneMapping,exposure:p.renderer.toneMappingExposure});p.renderer.physicallyCorrectLights=true;p.renderer.shadowMap.enabled=true;p.renderer.outputEncoding=THREE.sRGBEncoding;p.renderer.toneMapping=THREE.ACESFilmicToneMapping;p.renderer.toneMappingExposure=1;}
   }
   function updateLights(){
     const data=getLights(),key=JSON.stringify(data);if(key===lightKey)return;lightKey=key;
@@ -36,7 +36,7 @@ function installPBRViewport(getLights) {
     if(busy)return;if(!Project||Project.view_mode!==mode){disable();return;}
     busy=true;
     try{if(!enabled)enable();
-      for(const e of Outliner.elements){const mesh=e.mesh;if(!mesh?.isMesh||e.type==='pbr_light')continue;
+      for(const e of Outliner.elements){const mesh=e.mesh;if(!mesh?.isMesh||(e.type==='pbr_light'||e.type==='pbr_volume'))continue;
         let state=originals.get(mesh);const own=m=>Array.from(materials.values()).includes(m);
         if(!state){state={material:mesh.material,cast:mesh.castShadow,receive:mesh.receiveShadow};originals.set(mesh,state);}
         else if(Array.isArray(mesh.material)?!mesh.material.every(own):!own(mesh.material))state.material=mesh.material;
@@ -47,7 +47,7 @@ function installPBRViewport(getLights) {
   function disable(){if(!enabled)return;
     for(const [mesh,state]of originals){const own=m=>Array.from(materials.values()).includes(m);if(Array.isArray(mesh.material)?mesh.material.every(own):own(mesh.material))mesh.material=state.material;mesh.castShadow=state.cast;mesh.receiveShadow=state.receive;}originals.clear();
     for(const m of materials.values())m.dispose();materials.clear();for(const t of textures.values())t.dispose();textures.clear();
-    for(const [r,s]of rendererState){r.physicallyCorrectLights=s.physical;r.shadowMap.enabled=s.shadow;}rendererState.clear();
+    for(const [r,s]of rendererState){r.physicallyCorrectLights=s.physical;r.shadowMap.enabled=s.shadow;r.outputEncoding=s.encoding;r.toneMapping=s.toneMapping;r.toneMappingExposure=s.exposure;}rendererState.clear();
     Canvas.scene.environment=previousEnvironment;environmentTarget?.dispose();environment?.dispose();lamps?.traverse(o=>o.shadow?.dispose());lamps?.parent?.remove(lamps);lightKey='';enabled=false;
   }
   const controllers=[Cube.preview_controller,Mesh.preview_controller];controllers.forEach(c=>c.on('update_faces',apply));

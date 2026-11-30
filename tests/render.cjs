@@ -22,7 +22,7 @@ const server = http.createServer((req,res)=>{res.setHeader('Content-Type','text/
   page.on('pageerror', e=>errors.push(e.message));
   page.on('console', m=>{if(m.type()==='error') errors.push(m.text());});
   await page.goto('http://127.0.0.1:'+server.address().port);
-  await page.evaluate(async data=>{window.statuses=[];window.session=new API.RenderSession(document.querySelector('canvas'),s=>statuses.push(s));await session.load(data,{mode:'low',width:128,height:128,samples:4,world:0.7,ground:true,transparent:false});},data);
+  await page.evaluate(async data=>{window.statuses=[];window.session=new API.RenderSession(document.querySelector('canvas'),s=>statuses.push(s));await session.load(data,{mode:'low',width:128,height:128,samples:4,world:0.7,ground:true,transparent:false,denoise:false});},data);
   await page.waitForFunction(()=>session.ready&&statuses.some(s=>s.startsWith('低精')));
   const low=await page.evaluate(()=>session.getPNG());
   fs.writeFileSync('tests/low.png',Buffer.from(low.split(',')[1],'base64'));
@@ -36,6 +36,22 @@ const server = http.createServer((req,res)=>{res.setHeader('Content-Type','text/
   await page.evaluate(()=>{session.setMode('low');session.setSize(160,128);session.reset();});
   await page.waitForFunction(()=>session.canvas.width===160&&!session.dirty);
   assert.equal(await page.evaluate(()=>session.renderer.info.render.triangles>0),true);
+  const environmentCheck=await page.evaluate(()=>{const scene=session.scene,tracer=session.pathTracer,camera=session.camera;session.setEnvironmentOptions({world:.3,transparent:true});return {sameScene:scene===session.scene,sameTracer:tracer===session.pathTracer,sameCamera:camera===session.camera,transparent:session.scene.background===null};});
+  assert.ok(Object.values(environmentCheck).every(Boolean));
+  const cameraCheck=await page.evaluate(()=>{
+    session.camera.position.set(4,-5,3);session.controls.target.set(1,0,1);session.controls.update();
+    session.setCameraOptions({focal_length:50,projection:'perspective'});
+    const focalFov=session.camera.fov;
+    session.setCameraOptions({fov:65,projection:'perspective'});
+    const perspective=session.getCameraState();
+    session.setCameraOptions({fov:65,projection:'ortho'});
+    const ortho=session.getCameraState();
+    session.setCameraOptions({fov:65,projection:'perspective'});
+    return {focalFov,perspective,ortho,restored:session.getCameraState(),bound:session.controls.object===session.camera};
+  });
+  assert.ok(Math.abs(cameraCheck.focalFov-26.99146656)<1e-6);assert.equal(cameraCheck.perspective.fov,65);assert.equal(cameraCheck.ortho.ortho,true);
+  assert.ok(cameraCheck.restored.position.every((v,i)=>Math.abs(v-cameraCheck.perspective.position[i])<1e-10));
+  assert.deepEqual(cameraCheck.restored.target,cameraCheck.perspective.target);assert.equal(cameraCheck.bound,true);
   await page.evaluate(()=>session.dispose()); assert.equal(await page.evaluate(()=>session.disposed&&session.resources.size===0),true);
   assert.equal(errors.length,0,errors.join('\n'));
   console.log(JSON.stringify({ok:true,low:'tests/low.png',high:'tests/high.png',...state}));

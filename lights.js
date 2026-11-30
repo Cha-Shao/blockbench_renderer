@@ -157,6 +157,7 @@ function installLightSystem() {
   panel=new Panel('pbr_light_properties',{name:'光源属性',icon:'lightbulb',condition:()=>Modes.selected?.id==='edit'&&!!selected(),default_position:{slot:'right_bar'},growable:true});
   function refresh() {
     if(disposed || !Project)return;
+    panel.update();
     if(pending){if(pending.project!==Project||!Light.all.includes(pending.light))cancelPick();else pickCursor(true);}
     for(const light of Light.all) { light.preview_controller.updateTransform(light);light.preview_controller.updateVisibility(light); }
     if(editing)return;

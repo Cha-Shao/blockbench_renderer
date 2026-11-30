@@ -3,7 +3,7 @@ import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RectAreaLightUniformsLib } from 'three/examples/jsm/lights/RectAreaLightUniformsLib.js';
 import { SmallOIDN } from './oidn.js';
-import { WebGLPathTracer, PhysicalSpotLight } from 'three-gpu-pathtracer';
+import { WebGLPathTracer, PhysicalSpotLight, FogVolumeMaterial } from 'three-gpu-pathtracer';
 
 const LIMITS = {low: 2048, high: 2048};
 export function dimensions(width, height, mode) {
@@ -87,7 +87,7 @@ export class RenderSession {
     scene.environment = env; scene.background = options.transparent ? null : new T.Color('#252a35');
     const pmrem = new T.PMREMGenerator(this.renderer);
     const target = this.keep(pmrem.fromEquirectangular(env)); pmrem.dispose();
-    this.rawEnvironment = env; this.previewEnvironment = target.texture;
+    this.rawEnvironment = env; this.previewEnvironment = target.texture;this.previewEnvironmentTarget=target;
     const materialTable = {};
     for (const [id, maps] of Object.entries(data.materials)) {
       const m = this.keep(new T.MeshStandardMaterial({roughness: 0.5, metalness: maps.metallic ? 1 : 0, side: T.DoubleSide}));
@@ -108,6 +108,17 @@ export class RenderSession {
       geometry.computeVertexNormals();
       const material = materialTable[item.material] || this.keep(new T.MeshStandardMaterial({color: item.color || '#ffffff', roughness: 0.6, side: T.DoubleSide}));
       const mesh = new T.Mesh(geometry, material); mesh.castShadow = mesh.receiveShadow = true; scene.add(mesh);
+    }
+    for (const volume of data.volumes || []) {
+      const density = Math.max(0, Number(volume.density) || 0);
+      if (!density) continue;
+      const geometry = this.keep(new T.BoxGeometry(1, 1, 1));
+      const material = this.keep(new FogVolumeMaterial({density, color: '#ffffff'}));
+      const mesh = new T.Mesh(geometry, material);
+      // Preserve the complete Blockbench world transform, including rotated parent groups.
+      const basis = new T.Matrix4().makeRotationX(Math.PI / 2).scale(new T.Vector3(1/16,1/16,1/16));
+      mesh.matrix.copy(basis.multiply(new T.Matrix4().fromArray(volume.matrix)));
+      mesh.matrixAutoUpdate = false; mesh.userData.fogVolume = true; scene.add(mesh);
     }
     const bounds = new T.Box3().setFromObject(scene);
     if (bounds.isEmpty()) throw Error('当前工程没有可见模型');
@@ -156,6 +167,35 @@ export class RenderSession {
       shadow.userData.previewOnly = true; this.scene.add(shadow, shadow.target);
     }
   }
+  setEnvironmentOptions(options) {
+    this.options={...this.options,...options};
+    const previous=this.rawEnvironment,preview=this.previewEnvironmentTarget;
+    this.rawEnvironment=this.keep(environment(Number(options.world)||0));
+    const generator=new T.PMREMGenerator(this.renderer);
+    this.previewEnvironmentTarget=this.keep(generator.fromEquirectangular(this.rawEnvironment));generator.dispose();
+    this.previewEnvironment=this.previewEnvironmentTarget.texture;
+    this.scene.environment=this.mode==='high'?this.rawEnvironment:this.previewEnvironment;
+    this.scene.background=options.transparent?null:new T.Color('#252a35');
+    if(this.mode==='high')this.pathTracer?.updateEnvironment();
+    for(const resource of [previous,preview])if(resource){resource.dispose();this.resources.delete(resource);}
+    this.reset();
+  }
+  getCameraState() {
+    if(!this.camera||!this.controls)return null;
+    const c=this.camera;
+    return {position:c.position.toArray(),target:this.controls.target.toArray(),ortho:!!c.isOrthographicCamera,fov:c.isPerspectiveCamera?c.fov:(this.data.camera.fov||45),scale:c.isOrthographicCamera?(c.top-c.bottom)/c.zoom:this.data.camera.scale||1};
+  }
+  setCameraOptions({fov,focal_length,projection}) {
+    if(!this.camera)return;
+    const state=this.getCameraState(),ortho=projection==='ortho',aspect=this.width/this.height;
+    const angle=Math.max(1,Math.min(179,Number(focal_length)>0?2*Math.atan(24/(2*Number(focal_length)))*180/Math.PI:Number(fov)||45));
+    if(ortho!==state.ortho){
+      const c=ortho?new T.OrthographicCamera(-state.scale*aspect/2,state.scale*aspect/2,state.scale/2,-state.scale/2,.001,10000):new T.PerspectiveCamera(angle,aspect,.001,10000);
+      c.up.set(0,0,1);c.position.fromArray(state.position);c.lookAt(this.controls.target);this.camera=c;this.controls.object=c;
+      if(this.pathTracer&&this.mode==='high')this.pathTracer.setCamera(c);
+    }else if(this.camera.isPerspectiveCamera)this.camera.fov=angle;
+    this.data.camera.fov=angle;this.camera.updateProjectionMatrix();this.camera.updateMatrixWorld();this.controls.update();this.pathTracer?.updateCamera();this.reset();
+  }
   setSize(width, height) {
     this.denoiser.cancel();
     const [w, h] = dimensions(width, height, this.mode); this.width = w; this.height = h;
@@ -163,20 +203,20 @@ export class RenderSession {
     this.canvas.style.aspectRatio = `${w} / ${h}`;
     if (this.camera?.isPerspectiveCamera) this.camera.aspect = w / h;
     else if (this.camera) { const half = (this.camera.top - this.camera.bottom) / 2; this.camera.left = -half * w / h; this.camera.right = half * w / h; }
-    this.camera?.updateProjectionMatrix(); this.pathTracer?.updateCamera(); this.pathTracer?.reset(); this.dirty = true;
+    this.camera?.updateProjectionMatrix(); this.pathTracer?.updateCamera(); this.pathTracer?.reset(); if(this.pathTracer)this.pathTracer.tiles.set(2,2); this.dirty = true;
   }
   setMode(mode) {
     if (!this.ready) return;
     if (mode === 'high' && this.highUnsupported) throw Error(this.highUnsupported);
     this.denoiser.cancel();
     this.mode = mode === 'high' ? 'high' : 'low'; this.failed = false; this.completed = false;
-    this.scene.traverse(o => { if (o.userData.previewOnly) o.visible = this.mode === 'low'; });
+    this.scene.traverse(o => { if (o.userData.previewOnly) o.visible = this.mode === 'low'; if(o.userData.fogVolume) o.visible = this.mode === 'high'; });
     this.scene.environment = this.mode === 'high' ? this.rawEnvironment : this.previewEnvironment;
     if (this.mode === 'high') {
       this.onStatus('正在建立光追加速结构、编译 GPU 着色器…');
       if (!this.pathTracer) {
         this.pathTracer = new WebGLPathTracer(this.renderer);
-        this.pathTracer.bounces = 6; this.pathTracer.tiles.set(2, 2);
+        this.pathTracer.bounces = 6; this.pathTracer.tiles.set(2,2);
         this.pathTracer.textureSize.set(512, 512); this.pathTracer.multipleImportanceSampling = true;
         this.pathTracer.renderDelay = 0; this.pathTracer.minSamples = 1; this.pathTracer.fadeDuration = 0;
         this.pathTracer.filterGlossyFactor = 0.5;

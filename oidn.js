@@ -34,10 +34,11 @@ export class SmallOIDN {
     const data=new Float32Array(width*height*4);renderer.readRenderTargetPixels(session.pathTracer.target,0,0,width,height,data);
     const color={data:flipRows(data,width,height),width,height};
     const target=new T.WebGLRenderTarget(width,height,{type:T.FloatType,format:T.RGBAFormat,minFilter:T.NearestFilter,magFilter:T.NearestFilter});
+    const hidden=[];
     const originals=[],temporary=new Map(),current=renderer.getRenderTarget(),toneMapping=renderer.toneMapping,autoClear=renderer.autoClear,clear=renderer.getClearColor(new T.Color()),alpha=renderer.getClearAlpha(),background=scene.background;
     const materialFor=m=>{if(!temporary.has(m))temporary.set(m,guideMaterial(m));return temporary.get(m);};
     try{
-      scene.traverse(object=>{if(!object.isMesh)return;originals.push([object,object.material]);object.material=Array.isArray(object.material)?object.material.map(materialFor):materialFor(object.material);});
+      scene.traverse(object=>{if(!object.isMesh)return;if(object.userData.fogVolume){hidden.push([object,object.visible]);object.visible=false;return;}originals.push([object,object.material]);object.material=Array.isArray(object.material)?object.material.map(materialFor):materialFor(object.material);});
       renderer.toneMapping=T.NoToneMapping;renderer.autoClear=true;scene.background=null;renderer.setRenderTarget(target);
       renderer.setClearColor(0,0);renderer.render(scene,camera);
       const albedo=new Float32Array(data.length);renderer.readRenderTargetPixels(target,0,0,width,height,albedo);
@@ -45,7 +46,7 @@ export class SmallOIDN {
       renderer.setClearColor(new T.Color(0.5,0.5,0.5),0);renderer.render(scene,camera);
       const normal=new Float32Array(data.length);renderer.readRenderTargetPixels(target,0,0,width,height,normal);
       return {color,albedo:{data:flipRows(albedo,width,height),width,height},normal:{data:flipRows(normal,width,height),width,height}};
-    }finally{originals.forEach(([object,material])=>object.material=material);scene.background=background;renderer.setRenderTarget(current);renderer.toneMapping=toneMapping;renderer.autoClear=autoClear;renderer.setClearColor(clear,alpha);target.dispose();for(const m of temporary.values())m.dispose();}
+    }finally{hidden.forEach(([object,visible])=>object.visible=visible);originals.forEach(([object,material])=>object.material=material);scene.background=background;renderer.setRenderTarget(current);renderer.toneMapping=toneMapping;renderer.autoClear=autoClear;renderer.setClearColor(clear,alpha);target.dispose();for(const m of temporary.values())m.dispose();}
   }
   async run(session){
     if(this.busy||this.texture||this.error||this.disposed)return;
