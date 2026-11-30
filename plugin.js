@@ -47,11 +47,65 @@
  let renderSettingsPanel;
  let actions = [], panel, box, timer, originalEdit, originalInit, processHandle, originalColorPicker;
  const paintSliders = {};
+ let originalTemplate, templateSync;
+ const pbrChannels=['metallic','roughness','brightness'];
+ function facePixels(face,texture,width=texture.canvas.width,height=texture.canvas.height) {
+   const sx=width/texture.getUVWidth(),sy=height/texture.getUVHeight();
+   if(Array.isArray(face.uv)) {
+     const [x,y,X,Y]=face.uv,points=[[x,y],[X,y],[X,Y],[x,Y]];
+     for(let i=0;i<((face.rotation||0)/90)%4;i++)points.push(points.shift());
+     return points.map(p=>[p[0]*sx,p[1]*sy]);
+   }
+   return face.getSortedVertices().map(v=>[face.uv[v][0]*sx,face.uv[v][1]*sy]);
+ }
+ function remapPixels(target,source,from,to,value) {
+   // Rasterize the same face triangles in its old and new UV positions.
+   const w=target.width,h=target.height,d=target.data;
+   for(let i=1;i<to.length-1;i++) {
+     const ids=[0,i,i+1],[a,b,c]=ids.map(j=>to[j]);
+     const det=(b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]);if(Math.abs(det)<1e-8)continue;
+     const left=Math.max(0,Math.floor(Math.min(a[0],b[0],c[0]))),right=Math.min(w,Math.ceil(Math.max(a[0],b[0],c[0])));
+     const top=Math.max(0,Math.floor(Math.min(a[1],b[1],c[1]))),bottom=Math.min(h,Math.ceil(Math.max(a[1],b[1],c[1])));
+     for(let y=top;y<bottom;y++)for(let x=left;x<right;x++) {
+       const u=((b[1]-c[1])*(x+.5-c[0])+(c[0]-b[0])*(y+.5-c[1]))/det;
+       const v=((c[1]-a[1])*(x+.5-c[0])+(a[0]-c[0])*(y+.5-c[1]))/det,z=1-u-v;
+       if(u< -1e-6||v< -1e-6||z< -1e-6)continue;
+       const n=(y*w+x)*4;let sample=value;
+       if(source&&from?.length===to.length) {
+         const p=ids.map(j=>from[j]),px=Math.floor(u*p[0][0]+v*p[1][0]+z*p[2][0]),py=Math.floor(u*p[0][1]+v*p[1][1]+z*p[2][1]);
+         if(px>=0&&py>=0&&px<source.width&&py<source.height)sample=source.data[(py*source.width+px)*4];
+       }
+       d[n]=d[n+1]=d[n+2]=sample;d[n+3]=255;
+     }
+   }
+ }
+ function syncTemplateMaps({texture,elements,resolution_multiplier=1}) {
+   if(!templateSync||!texture||isMap(texture))return;
+   const state=templateSync,defaults=values();state.result=[];
+   for(const channel of pbrChannels) {
+     const existing=map(texture,channel,false),old=state.maps.get(texture.uuid)?.[channel];
+     const canvas=document.createElement('canvas');canvas.width=Math.max(texture.canvas.width,Math.round(texture.getUVWidth()*resolution_multiplier));canvas.height=Math.max(texture.canvas.height,Math.round(texture.getUVHeight()*resolution_multiplier));
+     const ctx=canvas.getContext('2d'),fallback=channel==='roughness'?128:0;
+     ctx.fillStyle=`rgb(${fallback},${fallback},${fallback})`;ctx.fillRect(0,0,canvas.width,canvas.height);
+     if(old){const copy=document.createElement('canvas');copy.width=old.width;copy.height=old.height;copy.getContext('2d').putImageData(old,0,0);ctx.drawImage(copy,0,0);}
+     const output=ctx.getImageData(0,0,canvas.width,canvas.height);
+     for(const element of elements)for(const [key,face]of Object.entries(element.faces||{})) {
+       if(face.getTexture()!==texture)continue;
+       const before=state.faces.get(element.uuid+':'+key),source=before&&state.maps.get(before.texture)?.[channel];
+       remapPixels(output,source,before?.points,facePixels(face,texture,canvas.width,canvas.height),source?fallback:Math.round(defaults[channel]*255));
+     }
+     ctx.putImageData(output,0,0);
+     const result=existing||new Texture({name:baseName(texture)+'_'+channel+'.png',keep_size:true}).fromDataURL(canvas.toDataURL()).add(false);
+     if(existing)result.updateSource(canvas.toDataURL());
+     result.uv_width=texture.getUVWidth();result.uv_height=texture.getUVHeight();
+     state.result.push(result);
+   }
+ }
  let writing = false, lightPreview, renderWindow, pluginInstance, fileSystem;
  const listeners = [];
  const clamp = v => Math.max(0, Math.min(1, Number(v) || 0));
- const baseName = t => t.name.replace(/\.png$/i, '').replace(/_(roughness|metallic)$/i, '');
- const isMap = t => /_(roughness|metallic)(\.png)?$/i.test(t.name);
+ const baseName = t => t.name.replace(/\.png$/i, '').replace(/_(roughness|metallic|brightness)$/i, '');
+ const isMap = t => /_(roughness|metallic|brightness)(\.png)?$/i.test(t.name);
  const notify = s => Blockbench.showQuickMessage(s, 3500);
  function on(event, fn) { Blockbench.on(event, fn); listeners.push([event, fn]); }
  function source() { return Texture.selected && !isMap(Texture.selected) ? Texture.selected : null; }
@@ -66,25 +120,25 @@
    }
    return result;
  }
- function values() { return {metallic: clamp(paintSliders.metallic.get()), roughness: clamp(paintSliders.roughness.get())}; }
+ function values() { return {metallic: clamp(paintSliders.metallic.get()), roughness: clamp(paintSliders.roughness.get()), brightness: clamp(paintSliders.brightness.get())}; }
  function fillMaps() {
    const t = source(); if (!t) return notify('请先选择基础颜色贴图');
-   const maps = ['metallic', 'roughness'].map(k => map(t, k));
+   const maps = ['metallic', 'roughness', 'brightness'].map(k => map(t, k));
    Undo.initEdit({textures: maps, bitmap: true});
    const v = values();
-   maps.forEach((m, i) => m.edit(c => { const ctx = c.getContext('2d'), n = Math.round(v[i ? 'roughness' : 'metallic'] * 255); ctx.fillStyle = `rgb(${n},${n},${n})`; ctx.fillRect(0, 0, c.width, c.height); }, {no_undo: true}));
+   maps.forEach((m, i) => m.edit(c => { const ctx = c.getContext('2d'), n = Math.round(v[['metallic','roughness','brightness'][i]] * 255); ctx.fillStyle = `rgb(${n},${n},${n})`; ctx.fillRect(0, 0, c.width, c.height); }, {no_undo: true}));
    Undo.finishEdit('设置 PBR 材质');
  }
  function saveMaps() {
    const t = source(); if (!t) return notify('请先选择基础颜色贴图');
-   const fs = fileSystem || (fileSystem = require('fs', {message: '保存粗糙度和金属度 PNG。内置渲染不需要此权限。'})), path = require('path');
+   const fs = fileSystem || (fileSystem = require('fs', {message: '保存粗糙度、金属度和自发光 PNG。内置渲染不需要此权限。'})), path = require('path');
    if (!fs) return notify('未允许保存文件');
    const save = dir => {
-     for (const k of ['roughness', 'metallic']) {
+     for (const k of ['roughness', 'metallic', 'brightness']) {
        const m = map(t, k), file = path.join(dir, baseName(t) + '_' + k + '.png');
        fs.writeFileSync(file, Buffer.from(m.getBase64(), 'base64')); m.path = file; m.saved = true;
      }
-     notify('已保存粗糙度和金属度 PNG');
+     notify('已保存粗糙度、金属度和自发光 PNG');
    };
    if (t.path && fs.existsSync(t.path)) save(path.dirname(t.path));
    else { const dir = Blockbench.pickDirectory({title: '选择 PBR 贴图保存目录'}); if (dir) save(dir); }
@@ -94,7 +148,7 @@
    const fs = dir ? require('fs') : null, path = dir ? require('path') : null, materials = {}, meshes = [];
    Texture.all.filter(t => !isMap(t)).forEach(t => {
      const entry = {};
-     for (const k of ['color', 'roughness', 'metallic']) {
+     for (const k of ['color', 'roughness', 'metallic', 'brightness']) {
        const m = k === 'color' ? t : map(t, k, false); if (!m) continue;
        if (dir) { const file = path.join(dir, t.uuid + '_' + k + '.png'); fs.writeFileSync(file, Buffer.from(m.getBase64(), 'base64')); entry[k] = file; }
        else entry[k] = m.getDataURL();
@@ -177,7 +231,7 @@
      #pbr_native_render .pbr_preview {min-width:0;min-height:0;display:grid;grid-template-rows:20px minmax(0,1fr) auto;gap:10px;overflow:hidden}
      #pbr_native_render [name=status] {min-width:0;font-size:12px;color:var(--color-subtle_text);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
      #pbr_native_render [name=viewport] {min-width:0;min-height:0;position:relative;background:repeating-conic-gradient(#333 0% 25%,#3b3b3b 0% 50%) 0/20px 20px;display:flex;align-items:center;justify-content:center;overflow:hidden}
-     #pbr_native_render canvas {display:block;flex:none;touch-action:none}
+     #pbr_native_render canvas {display:block;flex:none;touch-action:none;image-rendering:pixelated}
      #pbr_native_render .pbr_buttons {display:flex;flex-wrap:wrap;gap:8px;min-width:0}
      #pbr_native_render .pbr_buttons button[aria-pressed="true"] {background:var(--color-accent);color:var(--color-accent_text)}
      #pbr_native_render .pbr_buttons button {flex:1 1 80px;min-width:0;min-height:30px}
@@ -283,7 +337,7 @@ for key, maps in d['materials'].items():
  for channel, file in maps.items():
   t=n.new('ShaderNodeTexImage'); t.image=bpy.data.images.load(file, check_existing=True); t.interpolation='Closest'
   if channel!='color': t.image.colorspace_settings.name='Non-Color'
-  m.node_tree.links.new(t.outputs['Color'],p.inputs[{'color':'Base Color','roughness':'Roughness','metallic':'Metallic'}[channel]])
+  m.node_tree.links.new(t.outputs['Color'],p.inputs[{'color':'Base Color','roughness':'Roughness','metallic':'Metallic','brightness':'Emission Strength'}[channel]])
   if channel=='color': m.node_tree.links.new(t.outputs['Alpha'],p.inputs['Alpha'])
  materials[key]=m
 for item in d['meshes']:
@@ -313,7 +367,7 @@ s.render.filepath=d['output']; bpy.ops.wm.save_as_mainfile(filepath=d['output']+
    this.projectProperty = new Property(ModelProject, 'array', 'cycles_lights', {default: []});
    box = document.createElement('div'); box.id = 'cycles_paint_controls'; box.style.cssText = 'padding:8px;display:grid;gap:6px';
    box.innerHTML = '<div name="pbr_numbers" style="display:flex;gap:12px;flex-wrap:wrap"></div><label><input name="paint" type="checkbox"> 随颜色笔画写入 PBR</label><button name="fill">应用到整张材质</button><button name="save">保存 PBR 贴图</button>';
-   for(const [key,label,initial] of [['metallic','金属度',0],['roughness','粗糙度',0.5]]) {
+   for(const [key,label,initial] of [['metallic','金属度',0],['roughness','粗糙度',0.5],['brightness','自发光',0]]) {
      const row=document.createElement('label');row.style.cssText='display:flex;align-items:center;gap:8px';
      row.append(document.createTextNode(label));box.querySelector('[name=pbr_numbers]').append(row);
      const slider=new NumSlider('pbr_paint_'+key,{name:label,settings:{min:0,max:1,default:initial,step:0.01,show_bar:true},getInterval:event=>event?.shiftKey?0.001:0.01});
@@ -326,9 +380,9 @@ s.render.filepath=d['output']; bpy.ops.wm.save_as_mainfile(filepath=d['output']+
      if(settings.color_picker_tool_switch.value&&t.ctx.getImageData(Math.floor(x),Math.floor(y),1,1).data[3]===0)return result;
      const width=t.canvas.width,height=t.canvas.height;
      if(x<0||y<0||x>=width||y>=height)return result;
-     for(const key of ['metallic','roughness']) {
+     for(const key of ['metallic','roughness','brightness']) {
        const m=map(t,key,false);
-       let value=key==='metallic'?0:0.5;
+       let value=key==='roughness'?0.5:0;
        if(m?.canvas?.width&&m.canvas.height) {
          const px=Math.min(m.canvas.width-1,Math.floor(x*m.canvas.width/width));
          const py=Math.min(m.canvas.height-1,Math.floor(y*m.canvas.height/height));
@@ -343,12 +397,26 @@ s.render.filepath=d['output']; bpy.ops.wm.save_as_mainfile(filepath=d['output']+
    timer = setInterval(() => { box.style.display = Modes.selected?.id === 'paint' ? 'grid' : 'none'; }, 300);
    originalInit = UndoSystem.prototype.initEdit;
    UndoSystem.prototype.initEdit = function(aspects, ...args) {
+     if(templateSync&&aspects?.bitmap)aspects={...aspects,textures:[...new Set([...(aspects.textures||[]),...templateSync.textures])]};
      if (box.querySelector('[name=paint]').checked && aspects?.bitmap && aspects.textures && !writing) {
-       const extra = aspects.textures.filter(t => !isMap(t)).flatMap(t => [map(t, 'roughness'), map(t, 'metallic')]);
+       const extra = aspects.textures.filter(t => !isMap(t)).flatMap(t => [map(t, 'roughness'), map(t, 'metallic'), map(t, 'brightness')]);
        aspects = {...aspects, textures: [...new Set([...aspects.textures, ...extra])]};
      }
      return originalInit.call(this, aspects, ...args);
    };
+   originalTemplate=TextureGenerator.generateTemplate;
+   TextureGenerator.generateTemplate=async function(...args) {
+     const state={maps:new Map(),faces:new Map(),textures:[]};
+     for(const t of Texture.all.filter(t=>!isMap(t))){
+       const channels={};for(const key of pbrChannels){const m=map(t,key,false);if(m){channels[key]=m.canvas.getContext('2d').getImageData(0,0,m.canvas.width,m.canvas.height);state.textures.push(m);}}
+       state.maps.set(t.uuid,channels);
+     }
+     for(const element of Outliner.elements)for(const [key,face]of Object.entries(element.faces||{})){const t=face.getTexture();if(t&&!isMap(t))state.faces.set(element.uuid+':'+key,{texture:t.uuid,points:facePixels(face,t)});}
+     templateSync=state;
+     try{return await originalTemplate.apply(this,args);}finally{if(templateSync===state)templateSync=null;}
+   };
+   on('generate_texture_template',syncTemplateMaps);
+   on('finish_edit',({aspects})=>{if(templateSync?.result&&aspects?.bitmap)aspects.textures=[...new Set([...(aspects.textures||[]),...templateSync.textures,...templateSync.result])];});
    originalEdit = Painter.edit;
    Painter.edit = function(t, callback, options) {
      if (!writing && callback && !isMap(t) && box.querySelector('[name=paint]').checked && !t.layers_enabled) {
@@ -373,7 +441,7 @@ s.render.filepath=d['output']; bpy.ops.wm.save_as_mainfile(filepath=d['output']+
          finally { if (changePixel) brush.changePixel = changePixel;finishFill?.(); }
          const after = ctx.getImageData(0, 0, canvas.width, canvas.height), v = values();
          writing = true;
-         try { for (const k of ['roughness', 'metallic']) {
+         try { for (const k of ['roughness', 'metallic', 'brightness']) {
            const m = map(t, k); if (m.width !== canvas.width || m.height !== canvas.height) continue;
            m.edit(c => { const mc = c.getContext('2d'), pixels = mc.getImageData(0, 0, c.width, c.height); for (let i = 0; i < after.data.length; i += 4) { if (coverage[i/4] || before.data[i] !== after.data[i] || before.data[i+1] !== after.data[i+1] || before.data[i+2] !== after.data[i+2] || before.data[i+3] !== after.data[i+3]) { const n = Math.round(v[k] * 255); pixels.data[i] = pixels.data[i+1] = pixels.data[i+2] = n; pixels.data[i+3] = 255; } } mc.putImageData(pixels, 0, 0); }, {no_undo: true});
          }} finally { writing = false; }
@@ -394,6 +462,6 @@ s.render.filepath=d['output']; bpy.ops.wm.save_as_mainfile(filepath=d['output']+
    this.renderMode=new Mode('pbr_render',{name:'渲染',icon:'photo_camera',condition:()=>!!Project,hide_toolbars:true,hide_sidebars:false,selectElements:false,onSelect:()=>nativeRender('high'),onUnselect:closeRenderWindow});
    action('cycles_render_image', '渲染', 'photo_camera', () => this.renderMode.select(), () => !!Project, new Keybind({key:123}));
  },
- onunload() { this.renderMode?.delete(); renderSettingsPanel?.delete();renderSettingsPanel=null; volumeSystem?.dispose();viewportSystem?.dispose();lightSystem?.dispose(); closeRenderWindow(); clearInterval(timer); box?.remove(); panel?.delete(); lightPreview?.parent?.remove(lightPreview); lightPreview?.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); actions.forEach(a => a.delete()); actions = []; listeners.forEach(([e,f]) => Blockbench.removeListener(e,f)); Painter.edit = originalEdit; Painter.colorPicker = originalColorPicker; UndoSystem.prototype.initEdit = originalInit; this.projectProperty?.delete();this.cameraProperty?.delete(); processHandle?.kill(); }
+ onunload() { this.renderMode?.delete(); renderSettingsPanel?.delete();renderSettingsPanel=null; volumeSystem?.dispose();viewportSystem?.dispose();lightSystem?.dispose(); closeRenderWindow(); clearInterval(timer); box?.remove(); panel?.delete(); lightPreview?.parent?.remove(lightPreview); lightPreview?.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); actions.forEach(a => a.delete()); actions = []; listeners.forEach(([e,f]) => Blockbench.removeListener(e,f)); TextureGenerator.generateTemplate=originalTemplate; Painter.edit = originalEdit; Painter.colorPicker = originalColorPicker; UndoSystem.prototype.initEdit = originalInit; this.projectProperty?.delete();this.cameraProperty?.delete(); processHandle?.kill(); }
  });
 })();

@@ -10,10 +10,12 @@ function installPBRViewport(getLights) {
   function texture(t,color=false){if(!t)return null;let value=textures.get(t.uuid);if(!value){value=new THREE.CanvasTexture(t.canvas);value.magFilter=value.minFilter=THREE.NearestFilter;value.generateMipmaps=false;value.encoding=color?THREE.sRGBEncoding:THREE.LinearEncoding;textures.set(t.uuid,value);}if(value.image!==t.canvas){value.image=t.canvas;value.needsUpdate=true;}return value;}
   function material(base){
     if(materials.has(base))return materials.get(base);
-    const t=Texture.all.find(t=>!/_roughness|_metallic/.test(t.name)&&t.getOwnMaterial()?.map===base.map);
+    const t=Texture.all.find(t=>!/_roughness|_metallic|_brightness/.test(t.name)&&t.getOwnMaterial()?.map===base.map);
     const name=t?.name.replace(/\.png$/i,''),map=channel=>Texture.all.find(t=>t.name.replace(/\.png$/i,'')===name+'_'+channel);
     const rough=t?map('roughness'):null,metal=t?map('metallic'):null;
     const m=new THREE.MeshStandardMaterial({color:t?'#ffffff':(base.color||'#b0b0b0'),map:texture(t,true),roughnessMap:texture(rough),metalnessMap:texture(metal),roughness:rough?1:0.5,metalness:metal?1:0,side:base.side,transparent:!!t,alphaTest:0.01,visible:base.visible!==false});
+    const brightness=t?map('brightness'):null;
+    if(brightness){m.emissiveMap=texture(brightness);m.emissive.set('#ffffff');}
     if(t)m.userData.pbrTextureUUID=t.uuid;
     materials.set(base,m);return m;
   }

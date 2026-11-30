@@ -96,6 +96,7 @@ export class RenderSession {
         if (channel === 'color') { m.map = texture; m.transparent = true; m.alphaTest = 0.01; }
         if (channel === 'roughness') { m.roughnessMap = texture; m.roughness = 1; }
         if (channel === 'metallic') m.metalnessMap = texture;
+        if (channel === 'brightness') { m.emissiveMap = texture; m.emissive.set('#ffffff'); }
       }
       materialTable[id] = m;
     }
@@ -220,6 +221,10 @@ export class RenderSession {
       this.onStatus('正在建立光追加速结构、编译 GPU 着色器…');
       if (!this.pathTracer) {
         this.pathTracer = new WebGLPathTracer(this.renderer);
+        // The path tracer packs source maps into a separate texture array.
+        // Its default linear filtering overrides the source maps' pixel filtering.
+        const maps=this.pathTracer._pathTracer.material.textures;
+        maps.magFilter=maps.minFilter=T.NearestFilter;maps.generateMipmaps=false;maps.needsUpdate=true;
         this.pathTracer.bounces = 6; this.pathTracer.tiles.set(2,2);
         this.pathTracer.textureSize.set(512, 512); this.pathTracer.multipleImportanceSampling = true;
         this.pathTracer.renderDelay = 0; this.pathTracer.minSamples = 1; this.pathTracer.fadeDuration = 0;

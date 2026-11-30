@@ -11,7 +11,7 @@ const png = value => {const p = new PNG({width: 4, height: 4}); for(let i=0;i<p.
 const box = new T.BoxGeometry(1, 1, 1).toNonIndexed();
 const vertices = [], uvs = [];
 for(let i=0;i<box.attributes.position.count;i++){vertices.push([box.attributes.position.getX(i),box.attributes.position.getY(i),box.attributes.position.getZ(i)+0.5]);uvs.push([box.attributes.uv.getX(i),box.attributes.uv.getY(i)]);}
-const data = {meshes:[{vertices,uvs,material:'test'}],materials:{test:{color:png(180),roughness:png(100),metallic:png(200)}},lights:[],camera:{position:[2.5,-3,2],target:[0,0,0.5],ortho:false,fov:45,scale:3}};
+const data = {meshes:[{vertices,uvs,material:'test'}],materials:{test:{color:png(180),roughness:png(100),metallic:png(200),brightness:png(64)}},lights:[],camera:{position:[2.5,-3,2],target:[0,0,0.5],ortho:false,fov:45,scale:3}};
 const bundle = fs.readFileSync('renderer.bundle.js','utf8');
 const server = http.createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end('<canvas id="c"></canvas><script>var module={exports:{}};'+bundle+';window.API=module.exports;</script>');});
 (async()=>{
@@ -24,9 +24,11 @@ const server = http.createServer((req,res)=>{res.setHeader('Content-Type','text/
   await page.goto('http://127.0.0.1:'+server.address().port);
   await page.evaluate(async data=>{window.statuses=[];window.session=new API.RenderSession(document.querySelector('canvas'),s=>statuses.push(s));await session.load(data,{mode:'low',width:128,height:128,samples:4,world:0.7,ground:true,transparent:false,denoise:false});},data);
   await page.waitForFunction(()=>session.ready&&statuses.some(s=>s.startsWith('低精')));
+  assert.equal(await page.evaluate(()=>{const m=session.scene.children.find(o=>o.isMesh&&o.material.emissiveMap)?.material;return !!m&&m.emissive.getHex()===0xffffff&&m.emissiveMap.image.width===4;}),true,'brightness map must drive emission');
   const low=await page.evaluate(()=>session.getPNG());
   fs.writeFileSync('tests/low.png',Buffer.from(low.split(',')[1],'base64'));
   await page.evaluate(()=>session.setMode('high'));
+  assert.equal(await page.evaluate(()=>{const t=session.pathTracer._pathTracer.material.textures;return t.magFilter===1003&&t.minFilter===1003&&!t.generateMipmaps;}),true,'path traced material maps must use nearest filtering');
   await page.waitForFunction(()=>session.completed||session.failed,{},{timeout:180000});
   const state=await page.evaluate(()=>({samples:session.pathTracer.samples,failed:session.failed,status:statuses.at(-1)}));
   assert.equal(state.failed,false,JSON.stringify({state,errors})); assert.ok(state.samples>=20);
