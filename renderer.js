@@ -97,7 +97,7 @@ export class RenderSession {
       let brightness;
       for (const [channel, url] of Object.entries(maps)) {
         const texture = await this.loadTexture(url, channel === 'color', token);
-        if (channel === 'color') { m.map = texture; m.transparent = true; m.alphaTest = 0.01; }
+        if (channel === 'color') { m.map = texture; m.transparent = true; m.alphaTest = 0; }
         if (channel === 'roughness') { m.roughnessMap = texture; m.roughness = 1; }
         if (channel === 'metallic') m.metalnessMap = texture;
         if (channel === 'brightness') brightness = texture;
@@ -226,6 +226,13 @@ export class RenderSession {
     this.denoiser.cancel();
     this.mode = mode === 'high' ? 'high' : 'low'; this.failed = false; this.completed = false;
     this.scene.traverse(o => { if (o.userData.previewOnly) o.visible = this.mode === 'low'; if(o.userData.fogVolume) o.visible = this.mode === 'high'; });
+    // Path tracer 0.0.23 treats alphaTest and stochastic opacity as mutually
+    // exclusive. Disable the cutoff in high mode so PNG alpha is sampled as
+    // fractional coverage, including for shadow rays. Keep a tiny raster
+    // cutoff so fully transparent texels never write depth.
+    const surfaceMaterials=new Set();
+    this.scene.traverse(o=>{if(o.isMesh&&!o.userData.fogVolume)for(const m of Array.isArray(o.material)?o.material:[o.material])if(m?.map)surfaceMaterials.add(m);});
+    for(const m of surfaceMaterials){const cutoff=this.mode==='high'?0:1/255;if(m.alphaTest!==cutoff){m.alphaTest=cutoff;m.needsUpdate=true;}}
     this.scene.environment = this.mode === 'high' ? this.rawEnvironment : this.previewEnvironment;
     if (this.mode === 'high') {
       this.onStatus('正在建立光追加速结构、编译 GPU 着色器…');

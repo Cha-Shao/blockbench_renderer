@@ -12,7 +12,7 @@ function installPBRViewport(getLights) {
     if(materials.has(base))return materials.get(base);
     const t=Texture.all.find(t=>!isMap(t)&&t.getOwnMaterial()?.map===base.map);
     const rough=t?map(t,'roughness',false):null,metal=t?map(t,'metallic',false):null;
-    const m=new THREE.MeshStandardMaterial({color:t?'#ffffff':(base.color||'#b0b0b0'),map:texture(t,true),roughnessMap:texture(rough),metalnessMap:texture(metal),roughness:rough?1:0.5,metalness:metal?1:0,side:base.side,transparent:!!t,alphaTest:0.01,visible:base.visible!==false});
+    const m=new THREE.MeshStandardMaterial({color:t?'#ffffff':(base.color||'#b0b0b0'),map:texture(t,true),roughnessMap:texture(rough),metalnessMap:texture(metal),roughness:rough?1:0.5,metalness:metal?1:0,side:base.side,transparent:!!t,alphaTest:1/255,visible:base.visible!==false});
     const brightness=t?map(t,'brightness',false):null;
     if(brightness){const runtime=getNativeRuntime(),e=runtime.emissionMap(THREE,t.canvas,brightness.canvas);m.emissiveMap=e.texture;m.emissive.set('#ffffff');m.emissiveIntensity=runtime.EMISSION_GAIN;m.userData.pbrEmission=e;}
     if(t)m.userData.pbrTextureUUID=t.uuid;

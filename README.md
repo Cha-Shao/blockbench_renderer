@@ -1,5 +1,6 @@
 # Blockbench Renderer
 
+![the food on the table, the light bulb, and the sunlight demonstrating the Tyndall effect](./docs/showcase3.png)
 ![A porcelain toilet and a gold toilet](./docs/shwocase1.png)
 ![sample room](./docs/showcase2.png)
 
@@ -32,6 +33,8 @@ Blockbench 桌面版 5.x 插件。最终安装文件为 **`dist/blockbench_rende
 两个渲染器使用相同模型、颜色贴图、金属度图、粗糙度图和光源。没有自定义光源时使用默认摄影棚光照。高精使用固定版本的 WebGL2 路径追踪库，和 Blockbench 原有 Three.js 隔离。
 
 ## 材质和光源
+
+基础颜色 PNG 的 Alpha 直接控制透明度：0 为完全透明，255 为不透明，中间值为半透明。高精光追使用随机覆盖采样，透明度同时影响相机可见性与阴影射线；实时预览使用普通 Alpha 混合，复杂的交叠透明面及阴影仍为近似。此功能不是玻璃的物理透射或折射，不需要 IOR 贴图。半透明区域建议增加采样，降噪可能影响细节。
 
 ![how to draw metallic and roughness and brighness](./docs/htu3.png)
 
