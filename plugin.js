@@ -95,7 +95,7 @@
        remapPixels(output,source,before?.points,facePixels(face,texture,canvas.width,canvas.height),source?fallback:Math.round(defaults[channel]*255));
      }
      ctx.putImageData(output,0,0);
-     const result=existing||new Texture({name:baseName(texture)+'_'+channel+'.png',keep_size:true}).fromDataURL(canvas.toDataURL()).add(false);
+     const result=existing||createMap(texture,channel,canvas);
      if(existing)result.updateSource(canvas.toDataURL());
      result.uv_width=texture.getUVWidth();result.uv_height=texture.getUVHeight();
      state.result.push(result);
@@ -105,35 +105,53 @@
  const listeners = [];
  const clamp = v => Math.max(0, Math.min(1, Number(v) || 0));
  const baseName = t => t.name.replace(/\.png$/i, '').replace(/_(roughness|metallic|brightness)$/i, '');
- const isMap = t => /_(roughness|metallic|brightness)(\.png)?$/i.test(t.name);
+ const isMap = t => !!t?.pbr_map_channel || /_(roughness|metallic|brightness)(\.png)?$/i.test(t?.name||'');
+ const textureGroup = t => t?.group || '';
+ function createMap(t,channel,canvas) {
+   return new Texture({name:baseName(t)+'_'+channel+'.png',group:textureGroup(t),pbr_map_owner:t.uuid,pbr_map_channel:channel,uv_width:t.getUVWidth(),uv_height:t.getUVHeight(),keep_size:true}).fromDataURL(canvas.toDataURL()).add(false);
+ }
  const notify = s => Blockbench.showQuickMessage(s, 3500);
  function on(event, fn) { Blockbench.on(event, fn); listeners.push([event, fn]); }
  function source() { return Texture.selected && !isMap(Texture.selected) ? Texture.selected : null; }
  function map(t, channel, create = true) {
-   const name = baseName(t) + '_' + channel;
-   let result = Texture.all.find(x => x.name.replace(/\.png$/i, '') === name);
+   if(!t||isMap(t))return null;
+   const name = baseName(t) + '_' + channel, group=textureGroup(t);
+   const members=Texture.all.filter(x=>textureGroup(x)===group);
+   let result=members.find(x=>x.pbr_map_owner===t.uuid&&x.pbr_map_channel===channel);
+   // Old projects have name-only maps. Adopt only unambiguous matches inside this group.
+   if(!result&&members.filter(x=>!isMap(x)&&baseName(x)===baseName(t)).length===1)result=members.find(x=>!x.pbr_map_owner&&x.name.replace(/\.png$/i,'')===name);
    if (!result && create) {
      const c = document.createElement('canvas'); c.width = t.width; c.height = t.height;
      const ctx = c.getContext('2d'), v = channel === 'roughness' ? 128 : 0;
      ctx.fillStyle = `rgb(${v},${v},${v})`; ctx.fillRect(0, 0, c.width, c.height);
-     result = new Texture({name: name + '.png', keep_size: true}).fromDataURL(c.toDataURL()).add(false);
+     result = createMap(t,channel,c);
    }
    return result;
  }
  function values() { return {metallic: clamp(paintSliders.metallic.get()), roughness: clamp(paintSliders.roughness.get()), brightness: clamp(paintSliders.brightness.get())}; }
- function fillMaps() {
-   const t = source(); if (!t) return notify('请先选择基础颜色贴图');
-   const maps = ['metallic', 'roughness', 'brightness'].map(k => map(t, k));
-   Undo.initEdit({textures: maps, bitmap: true});
-   const v = values();
-   maps.forEach((m, i) => m.edit(c => { const ctx = c.getContext('2d'), n = Math.round(v[['metallic','roughness','brightness'][i]] * 255); ctx.fillStyle = `rgb(${n},${n},${n})`; ctx.fillRect(0, 0, c.width, c.height); }, {no_undo: true}));
-   Undo.finishEdit('设置 PBR 材质');
+ function fillMaps(groupWide=false) {
+   const selected=Texture.selected, t=source();
+   const group=selected?.getGroup?.();
+   const bases=groupWide&&group?group.getTextures().filter(x=>!isMap(x)):t?[t]:[];
+   if(!bases.length)return notify(groupWide?'请先选择纹理组中的贴图':'请先选择基础颜色贴图');
+   if(groupWide&&!group)return notify('请先选择纹理组中的贴图');
+   const existing=[...new Set(bases.flatMap(t=>pbrChannels.map(k=>map(t,k,false)).filter(Boolean)))];
+   Undo.initEdit({textures:existing,bitmap:true});
+   const v=values(),maps=[];
+   for(const base of bases)for(const key of pbrChannels){
+     const m=map(base,key);maps.push(m);
+     m.edit(c=>{const ctx=c.getContext('2d'),n=Math.round(v[key]*255);ctx.fillStyle=`rgb(${n},${n},${n})`;ctx.fillRect(0,0,c.width,c.height);},{no_undo:true});
+   }
+   Undo.finishEdit(groupWide?'设置纹理组 PBR 材质':'设置 PBR 材质',{textures:[...new Set(maps)],bitmap:true});
+   viewportSystem?.invalidate();
  }
  function saveMaps() {
    const t = source(); if (!t) return notify('请先选择基础颜色贴图');
    const fs = fileSystem || (fileSystem = require('fs', {message: '保存粗糙度、金属度和自发光 PNG。内置渲染不需要此权限。'})), path = require('path');
    if (!fs) return notify('未允许保存文件');
    const save = dir => {
+     const group=t.getGroup?.();
+     if(group){const safe=group.name.replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').replace(/[. ]+$/,'')||'group';dir=path.join(dir,safe+'_'+group.uuid.slice(0,8));fs.mkdirSync(dir,{recursive:true});}
      for (const k of ['roughness', 'metallic', 'brightness']) {
        const m = map(t, k), file = path.join(dir, baseName(t) + '_' + k + '.png');
        fs.writeFileSync(file, Buffer.from(m.getBase64(), 'base64')); m.path = file; m.saved = true;
@@ -381,9 +399,11 @@ s.render.filepath=d['output']; bpy.ops.wm.save_as_mainfile(filepath=d['output']+
  onload() {
    pluginInstance = this;
    this.cameraProperty = new Property(ModelProject,'object','pbr_render_camera',{default:{}});
+   this.mapOwnerProperty=new Property(Texture,'string','pbr_map_owner',{default:''});
+   this.mapChannelProperty=new Property(Texture,'string','pbr_map_channel',{default:''});
    this.projectProperty = new Property(ModelProject, 'array', 'cycles_lights', {default: []});
    box = document.createElement('div'); box.id = 'cycles_paint_controls'; box.style.cssText = 'padding:8px;display:grid;gap:6px';
-   box.innerHTML = '<div name="pbr_numbers" style="display:flex;gap:12px;flex-wrap:wrap"></div><label><input name="paint" type="checkbox"> 随颜色笔画写入 PBR</label><button name="fill">应用到整张材质</button><button name="save">保存 PBR 贴图</button>';
+   box.innerHTML = '<div name="pbr_numbers" style="display:flex;gap:12px;flex-wrap:wrap"></div><label><input name="paint" type="checkbox"> 随颜色笔画写入 PBR</label><button name="fill">应用到整张材质</button><button name="fill_group">应用到整个纹理组</button><button name="save">保存 PBR 贴图</button>';
    for(const [key,label,initial] of [['metallic','金属度',0],['roughness','粗糙度',0.5],['brightness','自发光',0]]) {
      const row=document.createElement('label');row.style.cssText='display:flex;align-items:center;gap:8px';
      row.append(document.createTextNode(label));box.querySelector('[name=pbr_numbers]').append(row);
@@ -409,7 +429,7 @@ s.render.filepath=d['output']; bpy.ops.wm.save_as_mainfile(filepath=d['output']+
      }
      return result;
    };
-   box.querySelector('[name=fill]').onclick = fillMaps; box.querySelector('[name=save]').onclick = saveMaps;
+   box.querySelector('[name=fill]').onclick = ()=>fillMaps(false); box.querySelector('[name=fill_group]').onclick=()=>fillMaps(true); box.querySelector('[name=save]').onclick = saveMaps;
    Interface.Panels.color.node.append(box);
    timer = setInterval(() => { box.style.display = Modes.selected?.id === 'paint' ? 'grid' : 'none'; }, 300);
    originalInit = UndoSystem.prototype.initEdit;
@@ -479,6 +499,6 @@ s.render.filepath=d['output']; bpy.ops.wm.save_as_mainfile(filepath=d['output']+
    this.renderMode=new Mode('pbr_render',{name:'渲染',icon:'photo_camera',condition:()=>!!Project,hide_toolbars:true,hide_sidebars:false,selectElements:false,onSelect:()=>nativeRender('high'),onUnselect:closeRenderWindow});
    action('cycles_render_image', '渲染', 'photo_camera', () => this.renderMode.select(), () => !!Project, new Keybind({key:123}));
  },
- onunload() { this.renderMode?.delete(); renderSettingsPanel?.delete();renderSettingsPanel=null; volumeSystem?.dispose();viewportSystem?.dispose();lightSystem?.dispose(); closeRenderWindow(); clearInterval(timer); box?.remove(); panel?.delete(); lightPreview?.parent?.remove(lightPreview); lightPreview?.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); actions.forEach(a => a.delete()); actions = []; listeners.forEach(([e,f]) => Blockbench.removeListener(e,f)); TextureGenerator.generateTemplate=originalTemplate; Painter.edit = originalEdit; Painter.colorPicker = originalColorPicker; UndoSystem.prototype.initEdit = originalInit; this.projectProperty?.delete();this.cameraProperty?.delete(); processHandle?.kill(); }
+ onunload() { this.renderMode?.delete(); renderSettingsPanel?.delete();renderSettingsPanel=null; volumeSystem?.dispose();viewportSystem?.dispose();lightSystem?.dispose(); closeRenderWindow(); clearInterval(timer); box?.remove(); panel?.delete(); lightPreview?.parent?.remove(lightPreview); lightPreview?.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); actions.forEach(a => a.delete()); actions = []; listeners.forEach(([e,f]) => Blockbench.removeListener(e,f)); TextureGenerator.generateTemplate=originalTemplate; Painter.edit = originalEdit; Painter.colorPicker = originalColorPicker; UndoSystem.prototype.initEdit = originalInit; this.projectProperty?.delete();this.cameraProperty?.delete();this.mapOwnerProperty?.delete();this.mapChannelProperty?.delete(); processHandle?.kill(); }
  });
 })();
