@@ -218,11 +218,11 @@
  }
  function savedRenderSettings() {
    let v={};try{v=JSON.parse(localStorage.getItem(ID+'_render_settings')||'{}')||{};}catch{}
-   return {samples:['20','32','128','512','1024'].includes(String(v.samples))?String(v.samples):'128',denoise:v.denoise!==false,world:Number.isFinite(v.world)?Math.max(0,Math.min(10,v.world)):0.7,worldColor:renderColor(v.worldColor),transparent:v.transparent===true};
+   return {samples:['20','32','128','256','512','1024'].includes(String(v.samples))?String(v.samples):'128',denoise:v.denoise!==false,adaptive:v.adaptive!==false,world:Number.isFinite(v.world)?Math.max(0,Math.min(10,v.world)):0.7,worldColor:renderColor(v.worldColor),transparent:v.transparent===true};
  }
  function rememberRenderSettings(v) {
    rememberRenderSize(v);
-   localStorage.setItem(ID+'_render_settings',JSON.stringify({samples:String(v.samples),denoise:v.denoise!==false,world:Math.max(0,Math.min(10,Number(v.world)||0)),worldColor:renderColor(v.worldColor),transparent:!!v.transparent}));
+   localStorage.setItem(ID+'_render_settings',JSON.stringify({samples:String(v.samples),denoise:v.denoise!==false,adaptive:v.adaptive!==false,world:Math.max(0,Math.min(10,Number(v.world)||0)),worldColor:renderColor(v.worldColor),transparent:!!v.transparent}));
  }
  function rememberRenderCamera(windowState=renderWindow) {
    const state=windowState?.session?.getCameraState();
@@ -262,6 +262,15 @@
      #pbr_native_render [name=status] {min-width:0;font-size:12px;color:var(--color-subtle_text);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
      #pbr_native_render [name=viewport] {min-width:0;min-height:0;position:relative;background:repeating-conic-gradient(#333 0% 25%,#3b3b3b 0% 50%) 0/20px 20px;display:flex;align-items:center;justify-content:center;overflow:hidden}
      #pbr_native_render canvas {display:block;flex:none;touch-action:none;image-rendering:pixelated}
+     #pbr_native_render canvas[name=focus_peaking] {position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none;z-index:1}
+     #pbr_native_render [name=preview_overlay] {position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:2;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:8px;padding:16px;box-sizing:border-box;pointer-events:none;background:rgba(18,18,18,.72);color:#f5f5f5;text-align:center}
+     #pbr_native_render [name=preview_overlay][hidden] {display:none}
+     #pbr_native_render .pbr_overlay_title {font-size:17px;font-weight:600;line-height:1.4}
+     #pbr_native_render .pbr_overlay_detail {font-size:12px;line-height:1.5;opacity:.75;max-width:90%;overflow-wrap:anywhere}
+     #pbr_native_render .pbr_overlay_spinner {width:24px;height:24px;border:2px solid rgba(255,255,255,.2);border-top-color:var(--color-accent,#fff);border-radius:50%;box-sizing:border-box;animation:pbr_preview_spin .8s linear infinite;margin-bottom:4px}
+     #pbr_native_render [name=preview_overlay][data-state=error] .pbr_overlay_spinner {display:none}
+     @keyframes pbr_preview_spin {to {transform:rotate(360deg)}}
+     @media (prefers-reduced-motion:reduce) {#pbr_native_render .pbr_overlay_spinner {animation:none}}
      #pbr_native_render .pbr_buttons {display:flex;flex-wrap:wrap;gap:8px;min-width:0}
      #pbr_native_render .pbr_buttons button[aria-pressed="true"] {background:var(--color-accent);color:var(--color-accent_text)}
      #pbr_native_render .pbr_buttons button {flex:1 1 80px;min-width:0;min-height:30px}
@@ -276,12 +285,13 @@
      <section class="pbr_section" name="environment"><h3>环境</h3>
      </section>
    </aside>
-   <main class="pbr_preview"><div name="status"></div><div name="viewport"><canvas></canvas></div>
+   <main class="pbr_preview"><div name="status"></div><div name="viewport"><canvas name="render_image"></canvas><canvas name="focus_peaking"></canvas><div name="preview_overlay" data-state="preparing" role="status" aria-live="polite"><div class="pbr_overlay_spinner" aria-hidden="true"></div><div class="pbr_overlay_title">准备中…</div><div class="pbr_overlay_detail">正在读取材质和模型…</div></div></div>
      <div class="pbr_buttons"><button name="pause">暂停</button><button name="export">导出 PNG</button></div>
    </main>`;
    const forms = [new InputForm({
-     samples: {label: '采样次数', type: 'select', full_width: true, options: {'20':'20','32':'32','128':'128','512':'512','1024':'1024'}, value: remembered.samples},
-     denoise: {label:'降噪（OIDN Small）',type:'checkbox',value:remembered.denoise}
+     samples: {label: '采样次数', type: 'select', full_width: true, options: {'20':'20','32':'32','128':'128','256':'256','512':'512','1024':'1024'}, value: remembered.samples},
+     denoise: {label:'降噪（OIDN Small）',type:'checkbox',value:remembered.denoise},
+     adaptive: {label:'自适应采样',description:'128 次及以上采样时，收敛像素至少采样 64 次后停止计算；关闭以使用固定采样',type:'checkbox',value:remembered.adaptive}
    }), new InputForm({
      width: {label: '宽', type: 'number', full_width: true, min:64, max:2048, step:1, force_step:true, value:savedRenderDimension('width')},
      height: {label: '高', type: 'number', full_width: true, min:64, max:2048, step:1, force_step:true, value:savedRenderDimension('height')}
@@ -291,18 +301,39 @@
      transparent: {label:'透明背景', type:'checkbox', value:remembered.transparent}
    }), new InputForm({
      projection:{label:'投影',type:'select',options:{perspective:'透视',ortho:'正交'},value:initialCamera.ortho?'ortho':'perspective'},
-     focal_length:{label:'焦距（mm）',description:'按全画幅 36×24 mm 换算，使用 24 mm 画幅高度',type:'number',min:1,max:1000,step:1,value:Number((24/(2*Math.tan(initialCamera.fov*Math.PI/360))).toFixed(2)),condition:result=>result.projection==='perspective'}
+     focal_length:{label:'焦距（mm）',description:'按全画幅 36×24 mm 换算，使用 24 mm 画幅高度',type:'number',min:1,max:1000,step:1,value:Number((24/(2*Math.tan(initialCamera.fov*Math.PI/360))).toFixed(2)),condition:result=>result.projection==='perspective'},
+     dof_enabled:{label:'景深',type:'checkbox',value:typeof initialCamera.dofEnabled==='boolean'?initialCamera.dofEnabled:initialCamera.fStop!=null,condition:result=>result.projection==='perspective'},
+     aperture:{label:'光圈',type:'number',min:.1,max:2147483647,step:.1,value:Math.min(2147483647,Math.max(.1,Number(initialCamera.fStop)||22)),condition:result=>result.projection==='perspective'&&result.dof_enabled},
+     focus_distance:{label:'对焦距离（m）',description:'沿摄像机光轴的距离，16 个 BB 单位 = 1 m',type:'number',min:.01,max:10000,step:.01,value:Number(Math.max(.01,initialCamera.focusDistance||Math.hypot(...initialCamera.position.map((v,i)=>v-initialCamera.target[i]))).toFixed(2)),condition:result=>result.projection==='perspective'&&result.dof_enabled},
+     focus_peaking:{label:'对焦峰值显示',type:'checkbox',value:localStorage.getItem(ID+'_focus_peaking')==='true',condition:result=>result.projection==='perspective'&&result.dof_enabled}
    })];
    ['render','output','environment','camera'].forEach((name,i) => root.querySelector('[name=' + name + ']').append(forms[i].node));
    const settings=root.querySelector('.pbr_settings');renderSettingsPanel.node.replaceChildren(settings);renderSettingsPanel.update();
-   const status = root.querySelector('[name=status]');
+   const status = root.querySelector('[name=status]'),overlay=root.querySelector('[name=preview_overlay]');
+   const overlayTitle=overlay.querySelector('.pbr_overlay_title'),overlayDetail=overlay.querySelector('.pbr_overlay_detail');
+   const updateStatus=s=>{
+     status.textContent=s;
+     const error=/^(渲染(?:准备)?失败|GPU 着色器编译失败|GPU 上下文丢失|无法创建 GPU 渲染器)/.test(s);
+     const preparing=/^正在(?:读取|建立|编译|切换)/.test(s);
+     if(error||preparing){
+       overlay.dataset.state=error?'error':'preparing';
+       overlayTitle.textContent=error?'渲染失败':'准备中…';
+       overlayDetail.textContent=s;
+       overlay.hidden=false;
+     }else if(/^渲染预览|^自适应采样完成/.test(s)||Number(s.match(/^(\d+)\/\d+采样/)?.[1])>=1||Number(s.match(/ · (\d+) spp/)?.[1])>=1){
+       // The renderer presents only completed sweeps, not partial tiles.
+       overlay.hidden=true;
+     }else if(!overlay.hidden&&overlay.dataset.state==='preparing'&&(/采样|spp/.test(s))){
+       overlayDetail.textContent='正在生成首张预览…';
+     }
+   };
    const host=document.createElement('div');host.id='pbr_native_render';host.append(root);document.querySelector('#center').append(host);
    let session;
-   try { session = new runtime.RenderSession(root.querySelector('canvas'), s => status.textContent = s,(state,error)=>{const bar=forms[0].form_data.denoise.bar,label=bar.querySelector('.name_space_left');if(label)label.textContent=({idle:'降噪（OIDN Small）',loading:'降噪（加载中）',running:'降噪（处理中）',ready:'降噪（完成）',error:'降噪（不可用）'})[state];bar.title=error||'OIDN Small · HDR + 底色 + 法线';}); }
+   try { session = new runtime.RenderSession(root.querySelector('canvas'), updateStatus,(state,error)=>{const bar=forms[0].form_data.denoise.bar,label=bar.querySelector('.name_space_left');if(label)label.textContent=({idle:'降噪（OIDN Small）',loading:'降噪（加载中）',running:'降噪（处理中）',ready:'降噪（完成）',error:'降噪（不可用）'})[state];bar.title=error||'OIDN Small · HDR + 底色 + 法线';}); }
    catch (e) { host.remove();forms.forEach(f=>f.delete());notify('无法创建 GPU 渲染器：' + e.message); return; }
    renderWindow = {host, session, root, forms,project:Project}; pluginInstance.renderSession = session;
-   const viewport=root.querySelector('[name=viewport]'),canvas=root.querySelector('canvas');
-   const fitPreview=()=>{const output=forms[1].getResult(),aspect=Number(output.width)/Number(output.height),width=Math.max(1,Math.min(viewport.clientWidth,viewport.clientHeight*aspect));canvas.style.width=width+'px';canvas.style.height=width/aspect+'px';};
+   const viewport=root.querySelector('[name=viewport]'),canvas=root.querySelector('[name=render_image]'),peak=root.querySelector('[name=focus_peaking]');
+   const fitPreview=()=>{const output=forms[1].getResult(),aspect=Number(output.width)/Number(output.height),width=Math.max(1,Math.min(viewport.clientWidth,viewport.clientHeight*aspect));canvas.style.width=peak.style.width=overlay.style.width=width+'px';canvas.style.height=peak.style.height=overlay.style.height=width/aspect+'px';};
    const layoutObserver=new ResizeObserver(fitPreview);layoutObserver.observe(viewport);layoutObserver.observe(canvas);renderWindow.layoutObserver=layoutObserver;
    fitPreview();
    const syncPause=()=>{const button=root.querySelector('[name=pause]');button.textContent=session.paused?'继续':'暂停';button.setAttribute('aria-pressed',String(!!session.paused));};
@@ -313,19 +344,25 @@
      if (loading) return;
      loading = true; settings.inert = true; root.querySelectorAll('button').forEach(el => el.disabled = true);
      try {
+       updateStatus('正在读取材质和模型…');
+       // Give the browser a chance to paint the preparation overlay before scene setup.
+       await new Promise(resolve=>setTimeout(resolve,0));
+       if(session.disposed)return;
        const data=exportScene(),camera=session.getCameraState()||initialCamera;
-       data.camera={...camera,fov:2*Math.atan(24/(2*(Number(forms[3].getResult().focal_length)||29)))*180/Math.PI};
+       const lens=forms[3].getResult();
+       data.camera={...camera,fov:2*Math.atan(24/(2*(Number(lens.focal_length)||29)))*180/Math.PI,fStop:lens.aperture??camera.fStop,dofEnabled:lens.dof_enabled??camera.dofEnabled??(camera.fStop!=null),focusDistance:lens.focus_distance??camera.focusDistance};
        await session.load(data, options());
+       session.setFocusPeaking(lens.focus_peaking??(localStorage.getItem(ID+'_focus_peaking')==='true'),peak);
        fitPreview();
        session.controls.addEventListener('change',()=>rememberRenderCamera());
      }
-     catch (e) { status.textContent = '渲染准备失败：' + e.message; }
+     catch (e) { updateStatus('渲染准备失败：' + e.message); }
      finally { loading = false; settings.inert = false; root.querySelectorAll('button').forEach(el => el.disabled = false); syncPause(); }
    };
-   forms[0].on('change', ({changed_keys = []}) => { if (loading) return; rememberRenderSettings(options()); if (changed_keys.includes('samples')) { session.samplesGoal = options().samples; session.reset(); syncPause(); } if(changed_keys.includes('denoise'))session.setDenoise(options().denoise); });
+   forms[0].on('change', ({changed_keys = []}) => { if (loading) return; rememberRenderSettings(options()); if (changed_keys.includes('samples')||changed_keys.includes('adaptive')) { session.samplesGoal = options().samples;session.options.adaptive=options().adaptive; session.reset(); syncPause(); } if(changed_keys.includes('denoise'))session.setDenoise(options().denoise); });
    forms[1].on('change', () => { if (loading) return; const o=options(); rememberRenderSettings(o); session.setSize(o.width,o.height); fitPreview();session.reset();syncPause(); });
    forms[2].on('change', () => { if (loading) return; rememberRenderSettings(options()); clearTimeout(renderWindow.refreshTimer); renderWindow.refreshTimer=setTimeout(()=>{session.setEnvironmentOptions(options());syncPause();},200); });
-   forms[3].on('change',()=>{if(loading)return;session.setCameraOptions(forms[3].getResult());rememberRenderCamera();syncPause();});
+   forms[3].on('change',({changed_keys=[]}={})=>{if(loading)return;const v=forms[3].getResult();if(!changed_keys.length||changed_keys.some(k=>k!=='focus_peaking')){session.setCameraOptions(v);rememberRenderCamera();syncPause();}if(!changed_keys.length||changed_keys.includes('focus_peaking')||changed_keys.includes('dof_enabled')||changed_keys.includes('projection')){if(v.focus_peaking!=null&&(!changed_keys.length||changed_keys.includes('focus_peaking')))localStorage.setItem(ID+'_focus_peaking',String(!!v.focus_peaking));session.setFocusPeaking(v.focus_peaking??(localStorage.getItem(ID+'_focus_peaking')==='true'),peak);}});
    root.querySelector('[name=pause]').onclick = e => { session.paused = !session.paused; syncPause(); };
    root.querySelector('[name=export]').onclick = () => { try { Blockbench.export({type: 'PNG', extensions: ['png'], savetype: 'image', name: baseName({name: Project.name || 'render'}) + '_' + session.mode, content: session.getPNG()}); } catch (e) { notify(e.message); } };
    refresh();

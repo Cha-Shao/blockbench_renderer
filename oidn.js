@@ -1,19 +1,14 @@
 import * as T from 'three';
 import { initUNetFromBuffer } from 'oidn-webgpu';
 import weights from 'oidn-small-weights';
+import { traceGuides } from './ray-guides.js';
+import { readFloatTarget } from './gpu-readback.js';
 
 function flipRows(input,width,height){const output=new Float32Array(input.length),stride=width*4;for(let y=0;y<height;y++)output.set(input.subarray(y*stride,(y+1)*stride),(height-y-1)*stride);return output;}
-function guideMaterial(material){return new T.ShaderMaterial({
-  side:material.side,depthWrite:true,transparent:false,toneMapped:false,
-  uniforms:{map:{value:material.map},hasMap:{value:!!material.map},color:{value:material.color||new T.Color(1,1,1)},opacity:{value:material.opacity??1},alphaTest:{value:material.alphaTest||0.01},normalPass:{value:false}},
-  vertexShader:'varying vec2 vUv;varying vec3 vNormal;void main(){vUv=uv;vNormal=normalMatrix*normal;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
-  fragmentShader:`uniform sampler2D map;uniform bool hasMap;uniform bool normalPass;uniform vec3 color;uniform float opacity;uniform float alphaTest;varying vec2 vUv;varying vec3 vNormal;
-  void main(){vec4 texel=hasMap?texture2D(map,vUv):vec4(1.0);if(texel.a*opacity<alphaTest)discard;vec3 n=normalize(vNormal)*(gl_FrontFacing?1.0:-1.0);gl_FragColor=vec4(normalPass?n*0.5+0.5:texel.rgb*color,1.0);}`
-});}
-
 export class SmallOIDN {
   constructor(onState=()=>{}){this.onState=onState;this.epoch=0;this.busy=false;this.disposed=false;}
   cancel(){++this.epoch;this.abort?.();this.abort=null;this.texture?.dispose();this.texture=null;this.busy=false;this.error=null;this.onState('idle');}
+  clearGuides(){this.guides=null;}
   async model(){
     if(!this.modelPromise)this.modelPromise=(async()=>{
       if(!navigator.gpu)throw Error('当前环境不支持 WebGPU');
@@ -29,24 +24,17 @@ export class SmallOIDN {
     })();
     return this.modelPromise;
   }
-  inputs(session){
+  async inputs(session,valid=()=>true){
     const {renderer,scene,camera,width,height}=session;
-    const data=new Float32Array(width*height*4);renderer.readRenderTargetPixels(session.pathTracer.target,0,0,width,height,data);
+    const key=JSON.stringify([width,height,camera.matrixWorld.elements,camera.projectionMatrix.elements,camera.bokehSize||0,camera.focusDistance||0]);
+    const data=await readFloatTarget(renderer,session.pathTracer.target,0,valid);
     const color={data:flipRows(data,width,height),width,height};
-    const target=new T.WebGLRenderTarget(width,height,{type:T.FloatType,format:T.RGBAFormat,minFilter:T.NearestFilter,magFilter:T.NearestFilter});
-    const hidden=[];
-    const originals=[],temporary=new Map(),current=renderer.getRenderTarget(),toneMapping=renderer.toneMapping,autoClear=renderer.autoClear,clear=renderer.getClearColor(new T.Color()),alpha=renderer.getClearAlpha(),background=scene.background;
-    const materialFor=m=>{if(!temporary.has(m))temporary.set(m,guideMaterial(m));return temporary.get(m);};
-    try{
-      scene.traverse(object=>{if(!object.isMesh)return;if(object.userData.fogVolume){hidden.push([object,object.visible]);object.visible=false;return;}originals.push([object,object.material]);object.material=Array.isArray(object.material)?object.material.map(materialFor):materialFor(object.material);});
-      renderer.toneMapping=T.NoToneMapping;renderer.autoClear=true;scene.background=null;renderer.setRenderTarget(target);
-      renderer.setClearColor(0,0);renderer.render(scene,camera);
-      const albedo=new Float32Array(data.length);renderer.readRenderTargetPixels(target,0,0,width,height,albedo);
-      for(const m of temporary.values())m.uniforms.normalPass.value=true;
-      renderer.setClearColor(new T.Color(0.5,0.5,0.5),0);renderer.render(scene,camera);
-      const normal=new Float32Array(data.length);renderer.readRenderTargetPixels(target,0,0,width,height,normal);
-      return {color,albedo:{data:flipRows(albedo,width,height),width,height},normal:{data:flipRows(normal,width,height),width,height}};
-    }finally{hidden.forEach(([object,visible])=>object.visible=visible);originals.forEach(([object,material])=>object.material=material);scene.background=background;renderer.setRenderTarget(current);renderer.toneMapping=toneMapping;renderer.autoClear=autoClear;renderer.setClearColor(clear,alpha);target.dispose();for(const m of temporary.values())m.dispose();}
+    if(!valid())throw Error('降噪已取消');
+    if(this.guides?.scene===scene&&this.guides.key===key)return {color,...this.guides.input};
+    const g=await traceGuides(session,valid);
+    if(!valid())throw Error('降噪已取消');
+    const input={albedo:{data:flipRows(g.albedo,width,height),width,height},normal:{data:flipRows(g.normal,width,height),width,height}};
+    this.guides={scene,key,input,samples:g.samples};return {color,...input};
   }
   async run(session){
     if(this.busy||this.texture||this.error||this.disposed)return;
@@ -55,7 +43,7 @@ export class SmallOIDN {
     const fail=reason=>{if(!valid())return;this.busy=false;this.abort=null;this.error=String(reason?.message||reason);this.onState('error',this.error);};
     try{
       const model=await this.model();if(!valid())return;
-      this.onState('running');const input=this.inputs(session);
+      this.onState('running');const input=await this.inputs(session,valid);if(!valid())return;
       this.abort=model.tileExecute({...input,scheduling:'event-loop',done:output=>{
         if(!valid())return;
         // OIDN's CPU HDR API writes opaque alpha. Preserve the path tracer's original transparency.
@@ -66,5 +54,5 @@ export class SmallOIDN {
       },error:fail});
     }catch(error){fail(error);}
   }
-  dispose(){this.cancel();this.disposed=true;this.unet?.dispose();this.device?.destroy();}
+  dispose(){this.cancel();this.clearGuides();this.disposed=true;this.unet?.dispose();this.device?.destroy();}
 }
