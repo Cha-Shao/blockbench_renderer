@@ -3,6 +3,8 @@ import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RectAreaLightUniformsLib } from 'three/examples/jsm/lights/RectAreaLightUniformsLib.js';
 import { SmallOIDN } from './oidn.js';
+import { emissionMap, emissionLights, EMISSION_GAIN } from './emission.js';
+export { emissionMap, emissionLights, EMISSION_GAIN };
 import { WebGLPathTracer, PhysicalSpotLight, FogVolumeMaterial } from 'three-gpu-pathtracer';
 
 const LIMITS = {low: 2048, high: 2048};
@@ -16,15 +18,16 @@ export function installAreaLightTables(legacy) {
   RectAreaLightUniformsLib.init();
   for(const key of ['LTC_FLOAT_1','LTC_FLOAT_2','LTC_HALF_1','LTC_HALF_2'])if(!legacy.UniformsLib[key]){const source=T.UniformsLib[key],tex=new legacy.DataTexture(source.image.data,64,64,legacy.RGBAFormat,source.type);tex.minFilter=legacy.LinearFilter;tex.magFilter=legacy.NearestFilter;tex.needsUpdate=true;legacy.UniformsLib[key]=tex;}
 }
-function environment(brightness) {
+function environment(brightness, color = '#ffffff') {
+  const tint = new T.Color(/^#[0-9a-f]{6}$/i.test(color) ? color : '#ffffff');
   const w = 256, h = 128, pixels = new Float32Array(w * h * 4);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const i = (y * w + x) * 4;
     const sky = 0.12 + 0.55 * (1 - y / h);
     const box = y > 22 && y < 54 && ((x > 24 && x < 55) || (x > 160 && x < 181));
-    pixels[i] = brightness * (box ? 5 : sky * 0.86);
-    pixels[i + 1] = brightness * (box ? 4.8 : sky * 0.93);
-    pixels[i + 2] = brightness * (box ? 4.5 : sky);
+    pixels[i] = tint.r * brightness * (box ? 5 : sky * 0.86);
+    pixels[i + 1] = tint.g * brightness * (box ? 4.8 : sky * 0.93);
+    pixels[i + 2] = tint.b * brightness * (box ? 4.5 : sky);
     pixels[i + 3] = 1;
   }
   const texture = new T.DataTexture(pixels, w, h, T.RGBAFormat, T.FloatType);
@@ -83,7 +86,7 @@ export class RenderSession {
     this.denoiseEnabled=options.denoise!==false;
     this.onStatus('正在读取材质和模型…');
     const scene = this.scene = new T.Scene();
-    const env = this.keep(environment(Number(options.world) || 0));
+    const env = this.keep(environment(Number(options.world) || 0, options.worldColor));
     scene.environment = env; scene.background = options.transparent ? null : new T.Color('#252a35');
     const pmrem = new T.PMREMGenerator(this.renderer);
     const target = this.keep(pmrem.fromEquirectangular(env)); pmrem.dispose();
@@ -91,12 +94,18 @@ export class RenderSession {
     const materialTable = {};
     for (const [id, maps] of Object.entries(data.materials)) {
       const m = this.keep(new T.MeshStandardMaterial({roughness: 0.5, metalness: maps.metallic ? 1 : 0, side: T.DoubleSide}));
+      let brightness;
       for (const [channel, url] of Object.entries(maps)) {
         const texture = await this.loadTexture(url, channel === 'color', token);
         if (channel === 'color') { m.map = texture; m.transparent = true; m.alphaTest = 0.01; }
         if (channel === 'roughness') { m.roughnessMap = texture; m.roughness = 1; }
         if (channel === 'metallic') m.metalnessMap = texture;
-        if (channel === 'brightness') { m.emissiveMap = texture; m.emissive.set('#ffffff'); }
+        if (channel === 'brightness') brightness = texture;
+      }
+      if (brightness && m.map) {
+        const e = emissionMap(T, m.map.image, brightness.image);
+        m.emissiveMap = this.keep(e.texture); m.emissive.set('#ffffff'); m.emissiveIntensity = EMISSION_GAIN;
+        m.userData.pbrEmission = e;
       }
       materialTable[id] = m;
     }
@@ -110,6 +119,7 @@ export class RenderSession {
       const material = materialTable[item.material] || this.keep(new T.MeshStandardMaterial({color: item.color || '#ffffff', roughness: 0.6, side: T.DoubleSide}));
       const mesh = new T.Mesh(geometry, material); mesh.castShadow = mesh.receiveShadow = true; scene.add(mesh);
     }
+    for (const light of emissionLights(T, scene.children.filter(o=>o.isMesh))) scene.add(light);
     for (const volume of data.volumes || []) {
       const density = Math.max(0, Number(volume.density) || 0);
       if (!density) continue;
@@ -169,12 +179,12 @@ export class RenderSession {
     }
   }
   setEnvironmentOptions(options) {
-    const worldChanged=Number(options.world??this.options.world)!==Number(this.options.world);
+    const worldChanged=Number(options.world??this.options.world)!==Number(this.options.world)||(options.worldColor??this.options.worldColor??'#ffffff')!==(this.options.worldColor??'#ffffff');
     this.options={...this.options,...options};
     let previous,preview;
     if(worldChanged){
       previous=this.rawEnvironment;preview=this.previewEnvironmentTarget;
-      this.rawEnvironment=this.keep(environment(Number(this.options.world)||0));
+      this.rawEnvironment=this.keep(environment(Number(this.options.world)||0,this.options.worldColor));
       const generator=new T.PMREMGenerator(this.renderer);
       this.previewEnvironmentTarget=this.keep(generator.fromEquirectangular(this.rawEnvironment));generator.dispose();
       this.previewEnvironment=this.previewEnvironmentTarget.texture;
@@ -226,11 +236,20 @@ export class RenderSession {
         const maps=this.pathTracer._pathTracer.material.textures;
         maps.magFilter=maps.minFilter=T.NearestFilter;maps.generateMipmaps=false;maps.needsUpdate=true;
         this.pathTracer.bounces = 6; this.pathTracer.tiles.set(2,2);
-        this.pathTracer.textureSize.set(512, 512); this.pathTracer.multipleImportanceSampling = true;
+        this.pathTracer.multipleImportanceSampling = true;
         this.pathTracer.renderDelay = 0; this.pathTracer.minSamples = 1; this.pathTracer.fadeDuration = 0;
         this.pathTracer.filterGlossyFactor = 0.5;
         this.originalPresent=this.pathTracer.renderToCanvasCallback;
       }
+      // Never shrink pixel-art atlases: a single lost texel can become a different
+      // material, emission value or transparent hole. Match the original texel grid
+      // whenever possible (all maps in a Blockbench atlas normally share dimensions).
+      // The texture array uses a common grid; preserve exact dimensions for the active atlas.
+      let textureWidth=1,textureHeight=1;
+      this.scene.traverse(o=>{if(!o.isMesh)return;for(const m of Array.isArray(o.material)?o.material:[o.material])for(const key of ['map','roughnessMap','metalnessMap','emissiveMap','alphaMap']){const image=m?.[key]?.image;if(image?.width&&image?.height){textureWidth=Math.max(textureWidth,image.width);textureHeight=Math.max(textureHeight,image.height);}}});
+      const maxSize=this.renderer.capabilities.maxTextureSize;
+      if(textureWidth>maxSize||textureHeight>maxSize)throw Error('贴图尺寸超过 GPU 上限 '+maxSize+'，无法无损渲染');
+      this.pathTracer.textureSize.set(textureWidth,textureHeight);
       this.pathTracer.setScene(this.scene, this.camera); this.pathTracer.reset();
     }
     this.paused = false; this.started = performance.now(); this.dirty = true;
@@ -248,7 +267,7 @@ export class RenderSession {
     if (!this.ready || this.failed || this.paused) return;
     try {
       if (this.mode === 'low') {
-        if (this.dirty) { this.renderer.render(this.scene, this.camera); this.dirty = false; this.onStatus(`低精度（实时PBR模式） · ${this.width} × ${this.height}`); }
+        if (this.dirty) { this.renderer.render(this.scene, this.camera); this.dirty = false; this.onStatus(`渲染预览 · ${this.width} × ${this.height}`); }
       } else if (!this.completed) {
         this.pathTracer.renderSample(); const samples = Math.floor(this.pathTracer.samples);
         this.completed = samples >= this.samplesGoal;

@@ -194,6 +194,18 @@
      if(Number.isFinite(value)&&value>0)localStorage.setItem(ID + '_render_' + axis,String(Math.max(64,Math.min(2048,Math.round(value)))));
    }
  }
+ function renderColor(value) {
+   const color=typeof value==='string'?value:value?.toHexString?.();
+   return /^#[0-9a-f]{6}$/i.test(color||'')?color.toLowerCase():'#ffffff';
+ }
+ function savedRenderSettings() {
+   let v={};try{v=JSON.parse(localStorage.getItem(ID+'_render_settings')||'{}')||{};}catch{}
+   return {samples:['20','32','128','512','1024'].includes(String(v.samples))?String(v.samples):'128',denoise:v.denoise!==false,world:Number.isFinite(v.world)?Math.max(0,Math.min(10,v.world)):0.7,worldColor:renderColor(v.worldColor),transparent:v.transparent===true};
+ }
+ function rememberRenderSettings(v) {
+   rememberRenderSize(v);
+   localStorage.setItem(ID+'_render_settings',JSON.stringify({samples:String(v.samples),denoise:v.denoise!==false,world:Math.max(0,Math.min(10,Number(v.world)||0)),worldColor:renderColor(v.worldColor),transparent:!!v.transparent}));
+ }
  function rememberRenderCamera(windowState=renderWindow) {
    const state=windowState?.session?.getCameraState();
    if(!state||!windowState.project)return;
@@ -206,7 +218,7 @@
  }
  function closeRenderWindow() {
    if (!renderWindow) return;
-   rememberRenderSize(renderWindow.forms[1].getResult());
+   rememberRenderSettings(Object.assign({},...renderWindow.forms.map(f=>f.getResult())));
    rememberRenderCamera();
    renderWindow.layoutObserver?.disconnect();
    clearTimeout(renderWindow.refreshTimer); renderWindow.session?.dispose(); renderWindow.forms?.forEach(f => f.delete()); renderWindow.host?.remove(); renderSettingsPanel?.node.replaceChildren();
@@ -218,7 +230,7 @@
    const runtime = getNativeRuntime();
    const initialScene=exportScene();
    if(validRenderCamera(Project.pbr_render_camera))initialScene.camera=JSON.parse(JSON.stringify(Project.pbr_render_camera));
-   const initialCamera=initialScene.camera;
+   const initialCamera=initialScene.camera, remembered=savedRenderSettings();
    const root = document.createElement('div'); root.className = 'pbr_render_layout';
    root.innerHTML = `<style>
      #pbr_native_render {position:absolute;inset:0;z-index:10;display:flex;flex-direction:column;box-sizing:border-box;background:var(--color-back);overflow:hidden}
@@ -250,14 +262,15 @@
      <div class="pbr_buttons"><button name="pause">暂停</button><button name="export">导出 PNG</button></div>
    </main>`;
    const forms = [new InputForm({
-     samples: {label: '采样次数', type: 'select', full_width: true, options: {'20':'20','32':'32','128':'128','512':'512','1024':'1024'}, value: '128'},
-     denoise: {label:'降噪（OIDN Small）',type:'checkbox',value:true}
+     samples: {label: '采样次数', type: 'select', full_width: true, options: {'20':'20','32':'32','128':'128','512':'512','1024':'1024'}, value: remembered.samples},
+     denoise: {label:'降噪（OIDN Small）',type:'checkbox',value:remembered.denoise}
    }), new InputForm({
      width: {label: '宽', type: 'number', full_width: true, min:64, max:2048, step:1, force_step:true, value:savedRenderDimension('width')},
      height: {label: '高', type: 'number', full_width: true, min:64, max:2048, step:1, force_step:true, value:savedRenderDimension('height')}
    }), new InputForm({
-     world: {label:'环境光', type:'number', full_width:true, min:0, max:10, step:0.1, value:0.7},
-     transparent: {label:'透明背景', type:'checkbox', value:false}
+     world: {label:'环境光', type:'number', full_width:true, min:0, max:10, step:0.1, value:remembered.world},
+     worldColor: {label:'环境光颜色', type:'color', value:remembered.worldColor},
+     transparent: {label:'透明背景', type:'checkbox', value:remembered.transparent}
    }), new InputForm({
      projection:{label:'投影',type:'select',options:{perspective:'透视',ortho:'正交'},value:initialCamera.ortho?'ortho':'perspective'},
      focal_length:{label:'焦距（mm）',description:'按全画幅 36×24 mm 换算，使用 24 mm 画幅高度',type:'number',min:1,max:1000,step:1,value:Number((24/(2*Math.tan(initialCamera.fov*Math.PI/360))).toFixed(2)),condition:result=>result.projection==='perspective'}
@@ -276,7 +289,7 @@
    fitPreview();
    const syncPause=()=>{const button=root.querySelector('[name=pause]');button.textContent=session.paused?'继续':'暂停';button.setAttribute('aria-pressed',String(!!session.paused));};
    syncPause();
-   const options = () => { const v = Object.assign({}, ...forms.map(f => f.getResult())); return {...v, mode:'high', samples:Number(v.samples)}; };
+   const options = () => { const v = Object.assign({}, ...forms.map(f => f.getResult())); return {...v, worldColor:renderColor(v.worldColor), mode:'high', samples:Number(v.samples)}; };
    let loading = false;
    const refresh = async () => {
      if (loading) return;
@@ -291,9 +304,9 @@
      catch (e) { status.textContent = '渲染准备失败：' + e.message; }
      finally { loading = false; settings.inert = false; root.querySelectorAll('button').forEach(el => el.disabled = false); syncPause(); }
    };
-   forms[0].on('change', ({changed_keys = []}) => { if (loading) return; if (changed_keys.includes('samples')) { session.samplesGoal = options().samples; session.reset(); syncPause(); } if(changed_keys.includes('denoise'))session.setDenoise(options().denoise); });
-   forms[1].on('change', () => { if (loading) return; const o=options(); rememberRenderSize(o); session.setSize(o.width,o.height); fitPreview();session.reset();syncPause(); });
-   forms[2].on('change', () => { if (loading) return; clearTimeout(renderWindow.refreshTimer); renderWindow.refreshTimer=setTimeout(()=>{session.setEnvironmentOptions(options());syncPause();},200); });
+   forms[0].on('change', ({changed_keys = []}) => { if (loading) return; rememberRenderSettings(options()); if (changed_keys.includes('samples')) { session.samplesGoal = options().samples; session.reset(); syncPause(); } if(changed_keys.includes('denoise'))session.setDenoise(options().denoise); });
+   forms[1].on('change', () => { if (loading) return; const o=options(); rememberRenderSettings(o); session.setSize(o.width,o.height); fitPreview();session.reset();syncPause(); });
+   forms[2].on('change', () => { if (loading) return; rememberRenderSettings(options()); clearTimeout(renderWindow.refreshTimer); renderWindow.refreshTimer=setTimeout(()=>{session.setEnvironmentOptions(options());syncPause();},200); });
    forms[3].on('change',()=>{if(loading)return;session.setCameraOptions(forms[3].getResult());rememberRenderCamera();syncPause();});
    root.querySelector('[name=pause]').onclick = e => { session.paused = !session.paused; syncPause(); };
    root.querySelector('[name=export]').onclick = () => { try { Blockbench.export({type: 'PNG', extensions: ['png'], savetype: 'image', name: baseName({name: Project.name || 'render'}) + '_' + session.mode, content: session.getPNG()}); } catch (e) { notify(e.message); } };
@@ -305,14 +318,14 @@
      blender: {label: 'Blender 可执行文件', type: 'text', value: localStorage.getItem(ID + '_blender') || 'blender'},
      width: {label: '宽度', type: 'number', min: 64, max: 8192, value: 1024}, height: {label: '高度', type: 'number', min: 64, max: 8192, value: 1024},
      samples: {label: '采样数', type: 'number', min: 1, max: 4096, value: 128}, transparent: {label: '透明背景', type: 'checkbox', value: true},
-     world: {label: '环境亮度', type: 'number', min: 0, max: 10, value: 0.3}
+     world: {label: '环境亮度', type: 'number', min: 0, max: 10, value: savedRenderSettings().world}, worldColor: {label:'环境光颜色', type:'color', value:savedRenderSettings().worldColor}
    }, onConfirm(v) {
      const output = Blockbench.pickDirectory({title: '选择渲染输出文件夹'}); if (!output) return;
      dialog.hide(); localStorage.setItem(ID + '_blender', v.blender);
      const fs = require('fs'), path = require('path'), os = require('os');
      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'blockbench-cycles-'));
      try {
-       const data = exportScene(dir); data.options = v; data.output = path.join(output, 'render_' + Date.now() + '.png');
+       const data = exportScene(dir); data.options = {...v, worldColor:renderColor(v.worldColor)}; data.output = path.join(output, 'render_' + Date.now() + '.png');
        fs.writeFileSync(path.join(dir, 'scene.json'), JSON.stringify(data)); fs.writeFileSync(path.join(dir, 'render.py'), PYTHON);
        const child = require('child_process').spawn(v.blender.replace(/^"|"$/g, ''), ['--background', '--python', path.join(dir, 'render.py'), '--', path.join(dir, 'scene.json')], {windowsHide: true});
        processHandle = child; let log = '';
@@ -330,15 +343,19 @@ bpy.ops.object.select_all(action='SELECT'); bpy.ops.object.delete(use_global=Fal
 s=bpy.context.scene; s.render.engine='CYCLES'; s.cycles.samples=int(d['options']['samples']); s.cycles.use_denoising=True
 s.render.resolution_x=int(d['options']['width']); s.render.resolution_y=int(d['options']['height']); s.render.resolution_percentage=100
 s.render.film_transparent=d['options']['transparent']; s.render.image_settings.file_format='PNG'; s.render.image_settings.color_mode='RGBA'
-s.world.use_nodes=True; s.world.node_tree.nodes['Background'].inputs['Strength'].default_value=d['options']['world']
+s.world.use_nodes=True; bg=s.world.node_tree.nodes['Background']; bg.inputs['Strength'].default_value=d['options']['world']; h=d['options'].get('worldColor','#ffffff').lstrip('#'); rgb=[int(h[i:i+2],16)/255 for i in (0,2,4)]; bg.inputs['Color'].default_value=tuple(v/12.92 if v<=0.04045 else ((v+0.055)/1.055)**2.4 for v in rgb)+(1,)
 materials={}
 for key, maps in d['materials'].items():
  m=bpy.data.materials.new(key); m.use_nodes=True; n=m.node_tree.nodes; p=n.get('Principled BSDF')
  for channel, file in maps.items():
   t=n.new('ShaderNodeTexImage'); t.image=bpy.data.images.load(file, check_existing=True); t.interpolation='Closest'
   if channel!='color': t.image.colorspace_settings.name='Non-Color'
-  m.node_tree.links.new(t.outputs['Color'],p.inputs[{'color':'Base Color','roughness':'Roughness','metallic':'Metallic','brightness':'Emission Strength'}[channel]])
-  if channel=='color': m.node_tree.links.new(t.outputs['Alpha'],p.inputs['Alpha'])
+  if channel=='brightness':
+   gain=n.new('ShaderNodeMath'); gain.operation='MULTIPLY'; gain.inputs[1].default_value=12; m.node_tree.links.new(t.outputs['Color'],gain.inputs[0]); m.node_tree.links.new(gain.outputs[0],p.inputs['Emission Strength'])
+  else: m.node_tree.links.new(t.outputs['Color'],p.inputs[{'color':'Base Color','roughness':'Roughness','metallic':'Metallic'}[channel]])
+  if channel=='color':
+   m.node_tree.links.new(t.outputs['Alpha'],p.inputs['Alpha'])
+   if 'brightness' in maps: m.node_tree.links.new(t.outputs['Color'],p.inputs['Emission Color'])
  materials[key]=m
 for item in d['meshes']:
  mesh=bpy.data.meshes.new('Blockbench'); verts=item['vertices']; mesh.from_pydata(verts,[],[(i,i+1,i+2) for i in range(0,len(verts)-2,3)]); mesh.update()

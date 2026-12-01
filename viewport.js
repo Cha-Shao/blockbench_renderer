@@ -1,11 +1,11 @@
 // Realtime PBR uses Blockbench's own THREE and camera, preserving editing tools.
 function installPBRViewport(getLights) {
   const mode='pbr_realtime', originals=new Map(),materials=new Map(),textures=new Map(),hooks=[],rendererState=new Map();
-  let enabled=false,environment,environmentTarget,previousEnvironment,lamps,lightKey='',busy=false;
-  BarItems.view_mode.options[mode]={name:'低精度（实时PBR模式）',icon:'light_mode'};
+  let enabled=false,environment,environmentTarget,previousEnvironment,lamps,emissionGroup,lightKey='',emissionKey='',busy=false;
+  BarItems.view_mode.options[mode]={name:'渲染预览',icon:'light_mode'};
   const bar=BarItems.view_mode;
   if(!bar.values.includes(mode))bar.values.push(mode);
-  for(const node of new Set(bar.nodes))if(bar.icon_mode&&!node.querySelector('[key="'+mode+'"]')){const option=document.createElement('div');option.className='select_option';option.setAttribute('key',mode);option.title='低精度（实时PBR模式）';option.append(Blockbench.getIconNode('light_mode'));option.addEventListener('click',e=>bar.change(mode,e));node.append(option);}
+  for(const node of new Set(bar.nodes))if(bar.icon_mode&&!node.querySelector('[key="'+mode+'"]')){const option=document.createElement('div');option.className='select_option';option.setAttribute('key',mode);option.title='渲染预览';option.append(Blockbench.getIconNode('light_mode'));option.addEventListener('click',e=>bar.change(mode,e));node.append(option);}
   const listen=(event,fn)=>{Blockbench.on(event,fn);hooks.push([event,fn]);};
   function texture(t,color=false){if(!t)return null;let value=textures.get(t.uuid);if(!value){value=new THREE.CanvasTexture(t.canvas);value.magFilter=value.minFilter=THREE.NearestFilter;value.generateMipmaps=false;value.encoding=color?THREE.sRGBEncoding:THREE.LinearEncoding;textures.set(t.uuid,value);}if(value.image!==t.canvas){value.image=t.canvas;value.needsUpdate=true;}return value;}
   function material(base){
@@ -15,7 +15,7 @@ function installPBRViewport(getLights) {
     const rough=t?map('roughness'):null,metal=t?map('metallic'):null;
     const m=new THREE.MeshStandardMaterial({color:t?'#ffffff':(base.color||'#b0b0b0'),map:texture(t,true),roughnessMap:texture(rough),metalnessMap:texture(metal),roughness:rough?1:0.5,metalness:metal?1:0,side:base.side,transparent:!!t,alphaTest:0.01,visible:base.visible!==false});
     const brightness=t?map('brightness'):null;
-    if(brightness){m.emissiveMap=texture(brightness);m.emissive.set('#ffffff');}
+    if(brightness){const runtime=getNativeRuntime(),e=runtime.emissionMap(THREE,t.canvas,brightness.canvas);m.emissiveMap=e.texture;m.emissive.set('#ffffff');m.emissiveIntensity=runtime.EMISSION_GAIN;m.userData.pbrEmission=e;}
     if(t)m.userData.pbrTextureUUID=t.uuid;
     materials.set(base,m);return m;
   }
@@ -26,6 +26,7 @@ function installPBRViewport(getLights) {
     environment=new THREE.CanvasTexture(canvas);environment.mapping=THREE.EquirectangularReflectionMapping;environment.encoding=THREE.sRGBEncoding;
     const generator=new THREE.PMREMGenerator(Preview.selected.renderer);environmentTarget=generator.fromEquirectangular(environment);generator.dispose();Canvas.scene.environment=environmentTarget.texture;
     lamps=new THREE.Group();lamps.no_export=true;Canvas.scene.add(lamps);
+    emissionGroup=new THREE.Group();emissionGroup.no_export=true;Canvas.scene.add(emissionGroup);
     for(const p of Preview.all.filter(p=>!p.offscreen)){rendererState.set(p.renderer,{physical:p.renderer.physicallyCorrectLights,shadow:p.renderer.shadowMap.enabled,encoding:p.renderer.outputEncoding,toneMapping:p.renderer.toneMapping,exposure:p.renderer.toneMappingExposure});p.renderer.physicallyCorrectLights=true;p.renderer.shadowMap.enabled=true;p.renderer.outputEncoding=THREE.sRGBEncoding;p.renderer.toneMapping=THREE.ACESFilmicToneMapping;p.renderer.toneMappingExposure=1;}
   }
   function updateLights(){
@@ -44,17 +45,21 @@ function installPBRViewport(getLights) {
         else if(Array.isArray(mesh.material)?!mesh.material.every(own):!own(mesh.material))state.material=mesh.material;
         mesh.material=Array.isArray(state.material)?state.material.map(material):material(state.material);mesh.castShadow=mesh.receiveShadow=true;
       }updateLights();
+      const meshes=Outliner.elements.map(e=>e.mesh).filter(mesh=>mesh?.isMesh&&mesh.parent&&originals.has(mesh)&&(Array.isArray(mesh.material)?mesh.material:[mesh.material]).some(m=>m?.userData?.pbrEmission?.active));
+      for(const mesh of meshes)mesh.updateWorldMatrix(true,false);
+      const key=JSON.stringify(meshes.map(mesh=>[mesh.uuid,mesh.visible,mesh.matrixWorld.elements,mesh.geometry.uuid,mesh.geometry.attributes.position?.version,mesh.geometry.attributes.uv?.version,mesh.geometry.groups,(Array.isArray(mesh.material)?mesh.material:[mesh.material]).map(m=>m.uuid),...(()=>{const a=[];for(let p=mesh.parent;p;p=p.parent)a.push(p.visible);return a;})()]));
+      if(key!==emissionKey){emissionKey=key;for(const light of emissionGroup.children.slice())emissionGroup.remove(light);for(const light of getNativeRuntime().emissionLights(THREE,meshes,16))emissionGroup.add(light);}
     }finally{busy=false;}
   }
   function disable(){if(!enabled)return;
     for(const [mesh,state]of originals){const own=m=>Array.from(materials.values()).includes(m);if(Array.isArray(mesh.material)?mesh.material.every(own):own(mesh.material))mesh.material=state.material;mesh.castShadow=state.cast;mesh.receiveShadow=state.receive;}originals.clear();
-    for(const m of materials.values())m.dispose();materials.clear();for(const t of textures.values())t.dispose();textures.clear();
+    for(const m of materials.values()){m.emissiveMap?.dispose();m.dispose();}materials.clear();for(const t of textures.values())t.dispose();textures.clear();
     for(const [r,s]of rendererState){r.physicallyCorrectLights=s.physical;r.shadowMap.enabled=s.shadow;r.outputEncoding=s.encoding;r.toneMapping=s.toneMapping;r.toneMappingExposure=s.exposure;}rendererState.clear();
-    Canvas.scene.environment=previousEnvironment;environmentTarget?.dispose();environment?.dispose();lamps?.traverse(o=>o.shadow?.dispose());lamps?.parent?.remove(lamps);lightKey='';enabled=false;
+    Canvas.scene.environment=previousEnvironment;environmentTarget?.dispose();environment?.dispose();lamps?.traverse(o=>o.shadow?.dispose());lamps?.parent?.remove(lamps);emissionGroup?.parent?.remove(emissionGroup);lightKey='';emissionKey='';enabled=false;
   }
   const controllers=[Cube.preview_controller,Mesh.preview_controller];controllers.forEach(c=>c.on('update_faces',apply));
   listen('change_view_mode',apply);listen('select_project',apply);listen('unselect_project',disable);
-  listen('edit_texture',({texture:t})=>{const m=textures.get(t.uuid);if(m){m.image=t.canvas;m.needsUpdate=true;}});
+  listen('edit_texture',({texture:t})=>{const m=textures.get(t.uuid);if(m){m.image=t.canvas;m.needsUpdate=true;}if(!enabled)return;const name=t.name.replace(/\.png$/i,'').replace(/_brightness$/i,'');for(const mat of materials.values()){const base=Texture.all.find(x=>x.uuid===mat.userData.pbrTextureUUID);if(!base||base.name.replace(/\.png$/i,'')!==name)continue;const brightness=Texture.all.find(x=>x.name.replace(/\.png$/i,'')===name+'_brightness');if(!brightness)continue;const runtime=getNativeRuntime(),e=runtime.emissionMap(THREE,base.canvas,brightness.canvas);mat.emissiveMap?.dispose();mat.emissiveMap=e.texture;mat.emissive.set('#ffffff');mat.emissiveIntensity=runtime.EMISSION_GAIN;mat.userData.pbrEmission=e;mat.needsUpdate=true;emissionKey='';}apply();});
   listen('add_texture',()=>{if(enabled){disable();apply();}});listen('remove_texture',()=>{if(enabled){disable();apply();}});
   const timer=setInterval(apply,250);apply();
   return {mode,apply,dispose(){clearInterval(timer);if(Project?.view_mode===mode)bar.change('textured');disable();if(bar.value===mode)bar.value='textured';controllers.forEach(c=>c.removeListener('update_faces',apply));hooks.forEach(([e,f])=>Blockbench.removeListener(e,f));delete bar.options[mode];bar.values=bar.values.filter(v=>v!==mode);bar.nodes.forEach(n=>n.querySelector('[key="'+mode+'"]')?.remove());}};
