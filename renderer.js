@@ -9,7 +9,7 @@ import { EmbeddedOIDN } from './oidn.js';
 import { FocusPeaking } from './focus.js';
 import { emissionMap, emissionLights, EMISSION_GAIN } from './emission.js';
 export { emissionMap, emissionLights, EMISSION_GAIN };
-const LIMITS = {high: 2048};
+const LIMITS = {high: 8192};
 const validAperture=v=>v!=null&&v!==''&&Number.isFinite(Number(v))?Math.min(2147483647,Math.max(.1,Number(v))):22;
 const validFocus=(v,fallback)=>Number.isFinite(Number(v))&&Number(v)>0?Math.min(10000,Math.max(.01,Number(v))):Math.min(10000,Math.max(.01,fallback));
 // A disabled lens has an exactly zero aperture radius; retain the selected f-number.
@@ -24,8 +24,8 @@ function physicalCamera(fov,aspect,lens){
   return c;
 }
 export function dimensions(width, height, mode) {
-  const w = Math.max(64, Math.min(LIMITS[mode] || 2048, Math.round(Number(width) || 512)));
-  const h = Math.max(64, Math.min(LIMITS[mode] || 2048, Math.round(Number(height) || 512)));
+  const w = Math.max(64, Math.min(LIMITS[mode] || 8192, Math.round(Number(width) || 512)));
+  const h = Math.max(64, Math.min(LIMITS[mode] || 8192, Math.round(Number(height) || 512)));
   return [w, h];
 }
 export function sampleCount(value) { return Math.max(20, Math.min(4096, Math.floor(Number(value) || 50))); }
@@ -61,6 +61,14 @@ export class RenderSession {
   }
   onStatus(s){this.status(s);}
   keep(r){this.resources.add(r);return r;}
+  validateOutputSize(width,height,denoise=this.denoiseEnabled){
+    if(!this.device)return;
+    const limits=this.device.limits,pixels=width*height,maxBuffer=Math.min(limits.maxBufferSize,limits.maxStorageBufferBindingSize);
+    if(width>limits.maxTextureDimension2D||height>limits.maxTextureDimension2D)throw Error('输出尺寸超过当前 GPU 的纹理上限，请降低宽高');
+    // Wavefront uses a u32 pixel queue; OIDN additionally writes a full RGBA32F output buffer.
+    if((pixels+16)*4>maxBuffer)throw Error('输出尺寸超过当前 GPU 的光追缓冲区上限，请降低宽高');
+    if(denoise&&pixels*16>maxBuffer)throw Error('输出尺寸超过当前 GPU 的降噪缓冲区上限，请降低宽高或关闭降噪');
+  }
   async init(){
     if(this.renderer)return;
     this.onStatus('正在初始化 WebGPU…');
@@ -98,6 +106,7 @@ export class RenderSession {
     this.ignoredFog=(data.volumes||[]).filter(v=>Number(v.density)>0).length;
     this.denoiseEnabled=options.denoise!==false;this.denoiseError=null;this.denoiseStarted=0;
     await this.init();if(this.disposed||token!==this.generation)return;
+    this.validateOutputSize(...dimensions(options.width,options.height,'high'));
     this.onStatus('正在读取材质和模型…');
     const scene=this.scene=new T.Scene();
     this.rawEnvironment=this.keep(environment(Number(options.world)||0,options.worldColor));scene.environment=this.rawEnvironment;scene.background=options.transparent?null:new T.Color('#252a35');
@@ -213,7 +222,7 @@ export class RenderSession {
   }
 
   setSize(width,height){
-    [this.width,this.height]=dimensions(width,height,'high');this.renderer?.setSize(this.width,this.height,false);const c=this.camera;if(!c)return;
+    const size=dimensions(width,height,'high');this.validateOutputSize(...size);[this.width,this.height]=size;this.renderer?.setSize(this.width,this.height,false);const c=this.camera;if(!c)return;
     const aspect=this.width/this.height;if(c.isPerspectiveCamera){c.aspect=aspect;c.filmGauge=24*Math.max(1,aspect);}else{const half=(c.top-c.bottom)/2;c.left=-half*aspect;c.right=half*aspect;}
     c.updateProjectionMatrix();this.pathTracer?.updateCamera();this.peaking.dirty=true;this.resetState();
   }
@@ -225,14 +234,14 @@ export class RenderSession {
   }
   resetState(){this.completed=false;this.samples=this.minSamples=0;this.paused=false;this.denoiseStarted=0;this.denoiseError=null;this.started=performance.now();this.onDenoiseState('idle');}
   reset(){this.pathTracer?.reset();this.resetState();}
-  setDenoise(enabled){if(!this.ready||this.denoiseEnabled===!!enabled)return;this.denoiseEnabled=!!enabled;this.pathTracer.setDenoiser(enabled?this.denoiser:null);this.resetState();}
+  setDenoise(enabled){if(!this.ready||this.denoiseEnabled===!!enabled)return;this.validateOutputSize(this.width,this.height,!!enabled);this.denoiseEnabled=!!enabled;this.pathTracer.setDenoiser(enabled?this.denoiser:null);this.resetState();}
   animate(){
     if(this.disposed)return;this.frame=requestAnimationFrame(()=>this.animate());if(!this.ready||this.failed)return;
     try{
       const pt=this.pathTracer;this.updatePeaking();pt.pause=this.paused;
       if(this.paused||this.completed||this.denoiseError)return;
       // Keep the queue clear while official OIDN runs. Present the completed result on the next frame.
-      if(this.denoiseEnabled&&this.denoiser.running){if(!this.denoiseStarted)this.denoiseStarted=performance.now();if(performance.now()-this.denoiseStarted>120000){this.denoiseError='OIDN 降噪超时，请关闭降噪后重试';this.denoiser.reset();this.onDenoiseState('error',this.denoiseError);this.onStatus(this.denoiseError);}return;}
+      if(this.denoiseEnabled&&this.denoiser.running){if(!this.denoiseStarted)this.denoiseStarted=performance.now();if(performance.now()-this.denoiseStarted>120000*Math.max(1,this.width*this.height/(2048*2048))){this.denoiseError='OIDN 降噪超时，请关闭降噪后重试';this.denoiser.reset();this.onDenoiseState('error',this.denoiseError);this.onStatus(this.denoiseError);}return;}
       pt.renderSample();
       if(pt.compiling)this.onStatus('正在编译 WebGPU 着色器…');
       else if(pt.lowResMode)this.onStatus('交互预览 · WebGPU');

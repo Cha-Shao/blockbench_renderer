@@ -204,12 +204,12 @@
  }
  function savedRenderDimension(axis) {
    const value=Number(localStorage.getItem(ID + '_render_' + axis));
-   return Number.isFinite(value)&&value>0 ? Math.max(64,Math.min(2048,Math.round(value))) : 512;
+   return Number.isFinite(value)&&value>0 ? Math.max(64,Math.min(8192,Math.round(value))) : 512;
  }
  function rememberRenderSize(size) {
    for(const axis of ['width','height']) {
      const value=Number(size[axis]);
-     if(Number.isFinite(value)&&value>0)localStorage.setItem(ID + '_render_' + axis,String(Math.max(64,Math.min(2048,Math.round(value)))));
+     if(Number.isFinite(value)&&value>0)localStorage.setItem(ID + '_render_' + axis,String(Math.max(64,Math.min(8192,Math.round(value)))));
    }
  }
  function renderColor(value) {
@@ -292,8 +292,8 @@
      samples: {label: '采样次数', type: 'select', full_width: true, options: {'20':'20','50':'50','100':'100','200':'200','500':'500'}, value: remembered.samples},
      denoise: {label:'降噪',type:'checkbox',value:remembered.denoise}
    }), new InputForm({
-     width: {label: '宽', type: 'number', full_width: true, min:64, max:2048, step:1, force_step:true, value:savedRenderDimension('width')},
-     height: {label: '高', type: 'number', full_width: true, min:64, max:2048, step:1, force_step:true, value:savedRenderDimension('height')}
+     width: {label: '宽', type: 'number', full_width: true, min:64, max:8192, step:1, force_step:true, value:savedRenderDimension('width')},
+     height: {label: '高', type: 'number', full_width: true, min:64, max:8192, step:1, force_step:true, value:savedRenderDimension('height')}
    }), new InputForm({
      world: {label:'环境光', type:'number', full_width:true, min:0, max:10, step:0.1, value:remembered.world},
      worldColor: {label:'环境光颜色', type:'color', value:remembered.worldColor},
@@ -358,8 +358,8 @@
      catch (e) { updateStatus('渲染准备失败：' + e.message); }
      finally { loading = false; settings.inert = false; root.querySelectorAll('button').forEach(el => el.disabled = false); syncPause(); }
    };
-   forms[0].on('change', ({changed_keys = []}) => { if (loading) return; rememberRenderSettings(options()); if (changed_keys.includes('samples')) { session.samplesGoal = options().samples;session.reset(); syncPause(); } if(changed_keys.includes('denoise'))session.setDenoise(options().denoise); });
-   forms[1].on('change', () => { if (loading) return; const o=options(); rememberRenderSettings(o); session.setSize(o.width,o.height); fitPreview();session.reset();syncPause(); });
+   forms[0].on('change', ({changed_keys = []}) => { if (loading) return; rememberRenderSettings(options()); if (changed_keys.includes('samples')) { session.samplesGoal = options().samples;session.reset(); syncPause(); } if(changed_keys.includes('denoise')){try{session.setDenoise(options().denoise);}catch(e){loading=true;try{forms[0].setValues({denoise:session.denoiseEnabled});rememberRenderSettings(options());}finally{loading=false;}notify(e.message);}} });
+   forms[1].on('change', () => { if (loading) return; const o=options();try{session.setSize(o.width,o.height);rememberRenderSettings(o);fitPreview();session.reset();syncPause();}catch(e){loading=true;try{if(session.width&&session.height)forms[1].setValues({width:session.width,height:session.height});}finally{loading=false;}notify(e.message);} });
    forms[2].on('change', () => { if (loading) return; rememberRenderSettings(options()); clearTimeout(renderWindow.refreshTimer); renderWindow.refreshTimer=setTimeout(()=>{session.setEnvironmentOptions(options());syncPause();},200); });
    forms[3].on('change',({changed_keys=[]}={})=>{if(loading)return;const v=forms[3].getResult();if(!changed_keys.length||changed_keys.some(k=>k!=='focus_peaking')){session.setCameraOptions(v);rememberRenderCamera();syncPause();}if(!changed_keys.length||changed_keys.includes('focus_peaking')||changed_keys.includes('dof_enabled')||changed_keys.includes('projection')){if(v.focus_peaking!=null&&(!changed_keys.length||changed_keys.includes('focus_peaking')))localStorage.setItem(ID+'_focus_peaking',String(!!v.focus_peaking));session.setFocusPeaking(v.focus_peaking??(localStorage.getItem(ID+'_focus_peaking')==='true'),peak);}});
    root.querySelector('[name=pause]').onclick = e => { session.paused = !session.paused; syncPause(); };
