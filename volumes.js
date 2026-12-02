@@ -48,10 +48,10 @@ function installVolumeSystem() {
     const v=selected(),key=v?JSON.stringify(v.getSaveCopy()):'';if(key===signature)return;signature=key;
     form?.delete();form=null;panel.node.replaceChildren();if(!v)return;
     form=new InputForm({density:{label:'密度（每米）',type:'number',min:0,max:100,step:.01,value:v.density}});panel.node.append(form.node);
-    const hint=document.createElement('p');hint.textContent='将盒子覆盖光束经过的区域，在高精度光追渲染中显示体积散射。密度为 0 时关闭效果。';panel.node.append(hint);
+    const hint=document.createElement('p');hint.textContent='当前版本尚不支持体积雾渲染，雾气盒参数仍随工程保存。';panel.node.append(hint);
     form.on('change',({result,changed_keys=[]})=>{editing=true;try{Undo.initEdit({elements:[v]});for(const k of changed_keys)v[k]=Math.max(k==='density'?0:.01,Math.min(k==='density'?100:1e6,Number(result[k])||0));v.preview_controller.updateAll(v);Undo.finishEdit('调整雾气盒');Project.saved=false;signature=JSON.stringify(v.getSaveCopy());}finally{editing=false;}});
   }
-  const add=new Action('pbr_add_volume',{name:'添加雾气盒',icon:'deployed_code',condition:()=>Modes.selected?.id==='edit',click(){const elements=[];Undo.initEdit({elements,outliner:true,selection:true});const v=new Volume({position:[0,24,0]}).addTo(Group.first_selected||Outliner.ROOT).init().select().createUniqueName();elements.push(v);Undo.finishEdit('添加雾气盒');updateSelection();refresh();}});
+  const add=new Action('pbr_add_volume',{name:'雾气盒（未支持）',icon:'deployed_code',condition:()=>Modes.selected?.id==='edit',click(){const elements=[];Undo.initEdit({elements,outliner:true,selection:true});const v=new Volume({position:[0,24,0]}).addTo(Group.first_selected||Outliner.ROOT).init().select().createUniqueName();elements.push(v);Undo.finishEdit('添加雾气盒');updateSelection();refresh();}});
   BarItems.add_element.side_menu.addAction(add);Interface.Panels.outliner.menu.addAction(add,'add_element');
   Volume.prototype.menu=new Menu(['copy','duplicate','rename','toggle_visibility','delete']);
   for(const event of ['update_selection','finished_edit','undo','redo','select_project']){Blockbench.on(event,refresh);hooks.push([event,refresh]);}

@@ -1,58 +1,44 @@
-import * as T from 'three';
+import { OIDNDenoiser } from 'three-gpu-pathtracer/webgpu';
 import { initUNetFromBuffer } from 'oidn-webgpu';
-import weights from 'oidn-small-weights';
-import { traceGuides } from './ray-guides.js';
-import { readFloatTarget } from './gpu-readback.js';
+import weights from 'oidn-demo-weights';
 
-function flipRows(input,width,height){const output=new Float32Array(input.length),stride=width*4;for(let y=0;y<height;y++)output.set(input.subarray(y*stride,(y+1)*stride),(height-y-1)*stride);return output;}
-export class SmallOIDN {
-  constructor(onState=()=>{}){this.onState=onState;this.epoch=0;this.busy=false;this.disposed=false;}
-  cancel(){++this.epoch;this.abort?.();this.abort=null;this.texture?.dispose();this.texture=null;this.busy=false;this.error=null;this.onState('idle');}
-  clearGuides(){this.guides=null;}
-  async model(){
-    if(!this.modelPromise)this.modelPromise=(async()=>{
-      if(!navigator.gpu)throw Error('当前环境不支持 WebGPU');
-      const adapter=await navigator.gpu.requestAdapter({powerPreference:'high-performance'});if(!adapter)throw Error('没有可用的 WebGPU 设备');
-      if(this.disposed)throw Error('渲染窗口已关闭');
-      const keys=['maxComputeWorkgroupStorageSize','maxComputeWorkgroupsPerDimension','maxStorageBufferBindingSize','maxBufferSize','maxComputeWorkgroupSizeX','maxComputeInvocationsPerWorkgroup'];
-      const device=await adapter.requestDevice({requiredFeatures:adapter.features.has('shader-f16')?['shader-f16']:[],requiredLimits:Object.fromEntries(keys.map(k=>[k,adapter.limits[k]]))});this.device=device;
-      if(this.disposed){device.destroy();throw Error('渲染窗口已关闭');}
-      const binary=atob(weights),bytes=Uint8Array.from(binary,c=>c.charCodeAt(0));
-      const model=await initUNetFromBuffer(bytes.buffer,{device},{hdr:true,aux:true,precision:'auto',maxTileSize:256,dynamicTile:false});
-      if(this.disposed){model.dispose();device.destroy();throw Error('渲染窗口已关闭');}
-      this.unet=model;return model;
-    })();
-    return this.modelPromise;
+// Use the upstream denoiser, its ray-traced auxiliary buffers, and the exact HDR
+// guided model used by the official depth-of-field demo. No CPU image transfer.
+export class EmbeddedOIDN extends OIDNDenoiser {
+  constructor(onState=()=>{}){
+    super({auxWeightsUrl:'embedded',maxTileSize:512,dynamicTile:false,initUNetFromURL:async(_url,gpu,opts)=>{
+      onState('loading');const b=Uint8Array.from(atob(weights),c=>c.charCodeAt(0));
+      const model=await initUNetFromBuffer(b.buffer,gpu,{...opts,precision:'auto'});
+      return {dispose:()=>model.dispose(),tileExecute:input=>{
+        onState('running');
+        return model.tileExecute({...input,scheduling:'event-loop',error:error=>{
+          this._running=false;this._failed=true;this.dispatchEvent({type:'error',error});
+        }});
+      }};
+    }});
+    this.onState=onState;
   }
-  async inputs(session,valid=()=>true){
-    const {renderer,scene,camera,width,height}=session;
-    const key=JSON.stringify([width,height,camera.matrixWorld.elements,camera.projectionMatrix.elements,camera.bokehSize||0,camera.focusDistance||0]);
-    const data=await readFloatTarget(renderer,session.pathTracer.target,0,valid);
-    const color={data:flipRows(data,width,height),width,height};
-    if(!valid())throw Error('降噪已取消');
-    if(this.guides?.scene===scene&&this.guides.key===key)return {color,...this.guides.input};
-    const g=await traceGuides(session,valid);
-    if(!valid())throw Error('降噪已取消');
-    const input={albedo:{data:flipRows(g.albedo,width,height),width,height},normal:{data:flipRows(g.normal,width,height),width,height}};
-    this.guides={scene,key,input,samples:g.samples};return {color,...input};
+  reset(){++this._requestId;super.reset();this.onState?.('idle');}
+  denoise(color,albedo,normal){this.originalColor=color;return super.denoise(color,albedo,normal);}
+  // Preserve the path tracer's exact alpha even if an OIDN version writes an
+  // opaque alpha channel. Upstream's RGB filter and aux unpack stay unchanged.
+  _copyOutputToTexture(output,width,height){
+    super._copyOutputToTexture(output,width,height);
+    const renderer=this.renderer,device=renderer.backend.device;
+    renderer.initTexture(this.originalColor);
+    const source=renderer.backend.get(this.originalColor).texture;
+    if(!this._alphaPipeline){
+      this._alphaPipeline=device.createComputePipeline({layout:'auto',compute:{module:device.createShaderModule({code:`
+        @group(0) @binding(0) var<storage,read> rgb:array<vec4f>;
+        @group(0) @binding(1) var original:texture_2d<f32>;
+        @group(0) @binding(2) var dest:texture_storage_2d<rgba16float,write>;
+        @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id:vec3u){
+          let s=textureDimensions(dest);if(any(id.xy>=s)){return;}
+          let a=textureLoad(original,vec2i(id.xy),0).a;
+          textureStore(dest,vec2i(id.xy),vec4f(rgb[id.y*s.x+id.x].rgb,a));
+        }`}),entryPoint:'main'}});
+    }
+    const group=device.createBindGroup({layout:this._alphaPipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:output.data}},{binding:1,resource:source.createView()},{binding:2,resource:this._rawTexture.createView()}]});
+    const encoder=device.createCommandEncoder(),pass=encoder.beginComputePass();pass.setPipeline(this._alphaPipeline);pass.setBindGroup(0,group);pass.dispatchWorkgroups(Math.ceil(width/8),Math.ceil(height/8));pass.end();device.queue.submit([encoder.finish()]);
   }
-  async run(session){
-    if(this.busy||this.texture||this.error||this.disposed)return;
-    const epoch=++this.epoch;this.busy=true;this.onState('loading');
-    const valid=()=>!this.disposed&&epoch===this.epoch;
-    const fail=reason=>{if(!valid())return;this.busy=false;this.abort=null;this.error=String(reason?.message||reason);this.onState('error',this.error);};
-    try{
-      const model=await this.model();if(!valid())return;
-      this.onState('running');const input=await this.inputs(session,valid);if(!valid())return;
-      this.abort=model.tileExecute({...input,scheduling:'event-loop',done:output=>{
-        if(!valid())return;
-        // OIDN's CPU HDR API writes opaque alpha. Preserve the path tracer's original transparency.
-        for(let i=3;i<output.data.length;i+=4)output.data[i]=input.color.data[i];
-        const texture=new T.DataTexture(flipRows(output.data,output.width,output.height),output.width,output.height,T.RGBAFormat,T.FloatType);
-        texture.minFilter=texture.magFilter=T.NearestFilter;texture.needsUpdate=true;
-        this.texture=texture;this.busy=false;this.abort=null;this.onState('ready');session.redraw();
-      },error:fail});
-    }catch(error){fail(error);}
-  }
-  dispose(){this.cancel();this.clearGuides();this.disposed=true;this.unet?.dispose();this.device?.destroy();}
 }

@@ -218,11 +218,11 @@
  }
  function savedRenderSettings() {
    let v={};try{v=JSON.parse(localStorage.getItem(ID+'_render_settings')||'{}')||{};}catch{}
-   return {samples:['20','32','128','256','512','1024'].includes(String(v.samples))?String(v.samples):'128',denoise:v.denoise!==false,adaptive:v.adaptive!==false,world:Number.isFinite(v.world)?Math.max(0,Math.min(10,v.world)):0.7,worldColor:renderColor(v.worldColor),transparent:v.transparent===true};
+   return {samples:['20','50','100','200','500'].includes(String(v.samples))?String(v.samples):'50',denoise:v.denoise!==false,world:Number.isFinite(v.world)?Math.max(0,Math.min(10,v.world)):0.7,worldColor:renderColor(v.worldColor),transparent:v.transparent===true};
  }
  function rememberRenderSettings(v) {
    rememberRenderSize(v);
-   localStorage.setItem(ID+'_render_settings',JSON.stringify({samples:String(v.samples),denoise:v.denoise!==false,adaptive:v.adaptive!==false,world:Math.max(0,Math.min(10,Number(v.world)||0)),worldColor:renderColor(v.worldColor),transparent:!!v.transparent}));
+   localStorage.setItem(ID+'_render_settings',JSON.stringify({samples:String(v.samples),denoise:v.denoise!==false,world:Math.max(0,Math.min(10,Number(v.world)||0)),worldColor:renderColor(v.worldColor),transparent:!!v.transparent}));
  }
  function rememberRenderCamera(windowState=renderWindow) {
    const state=windowState?.session?.getCameraState();
@@ -260,8 +260,9 @@
      #panel_pbr_render_settings .pbr_settings .numeric_input,#panel_pbr_render_settings .pbr_settings .bb-select {width:100%;max-width:100%;box-sizing:border-box}
      #pbr_native_render .pbr_preview {min-width:0;min-height:0;display:grid;grid-template-rows:20px minmax(0,1fr) auto;gap:10px;overflow:hidden}
      #pbr_native_render [name=status] {min-width:0;font-size:12px;color:var(--color-subtle_text);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-     #pbr_native_render [name=viewport] {min-width:0;min-height:0;position:relative;background:repeating-conic-gradient(#333 0% 25%,#3b3b3b 0% 50%) 0/20px 20px;display:flex;align-items:center;justify-content:center;overflow:hidden}
+     #pbr_native_render [name=viewport] {min-width:0;min-height:0;position:relative;background:var(--color-back);display:flex;align-items:center;justify-content:center;overflow:hidden}
      #pbr_native_render canvas {display:block;flex:none;touch-action:none;image-rendering:pixelated}
+     #pbr_native_render canvas[name=render_image] {background:repeating-conic-gradient(#333 0% 25%,#3b3b3b 0% 50%) 0/20px 20px}
      #pbr_native_render canvas[name=focus_peaking] {position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none;z-index:1}
      #pbr_native_render [name=preview_overlay] {position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:2;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:8px;padding:16px;box-sizing:border-box;pointer-events:none;background:rgba(18,18,18,.72);color:#f5f5f5;text-align:center}
      #pbr_native_render [name=preview_overlay][hidden] {display:none}
@@ -279,7 +280,6 @@
      <section class="pbr_section" name="render"><h3>渲染</h3>
      </section>
      <section class="pbr_section" name="output"><h3>输出</h3>
-       <div>分辨率</div>
      </section>
      <section class="pbr_section" name="camera"><h3>摄像机</h3></section>
      <section class="pbr_section" name="environment"><h3>环境</h3>
@@ -289,9 +289,8 @@
      <div class="pbr_buttons"><button name="pause">暂停</button><button name="export">导出 PNG</button></div>
    </main>`;
    const forms = [new InputForm({
-     samples: {label: '采样次数', type: 'select', full_width: true, options: {'20':'20','32':'32','128':'128','256':'256','512':'512','1024':'1024'}, value: remembered.samples},
-     denoise: {label:'降噪（OIDN Small）',type:'checkbox',value:remembered.denoise},
-     adaptive: {label:'自适应采样',description:'128 次及以上采样时，收敛像素至少采样 64 次后停止计算；关闭以使用固定采样',type:'checkbox',value:remembered.adaptive}
+     samples: {label: '采样次数', type: 'select', full_width: true, options: {'20':'20','50':'50','100':'100','200':'200','500':'500'}, value: remembered.samples},
+     denoise: {label:'降噪',type:'checkbox',value:remembered.denoise}
    }), new InputForm({
      width: {label: '宽', type: 'number', full_width: true, min:64, max:2048, step:1, force_step:true, value:savedRenderDimension('width')},
      height: {label: '高', type: 'number', full_width: true, min:64, max:2048, step:1, force_step:true, value:savedRenderDimension('height')}
@@ -314,7 +313,7 @@
    const updateStatus=s=>{
      status.textContent=s;
      const error=/^(渲染(?:准备)?失败|GPU 着色器编译失败|GPU 上下文丢失|无法创建 GPU 渲染器)/.test(s);
-     const preparing=/^正在(?:读取|建立|编译|切换)/.test(s);
+     const preparing=/^正在(?:读取|建立|编译|切换|初始化)/.test(s);
      if(error||preparing){
        overlay.dataset.state=error?'error':'preparing';
        overlayTitle.textContent=error?'渲染失败':'准备中…';
@@ -329,7 +328,7 @@
    };
    const host=document.createElement('div');host.id='pbr_native_render';host.append(root);document.querySelector('#center').append(host);
    let session;
-   try { session = new runtime.RenderSession(root.querySelector('canvas'), updateStatus,(state,error)=>{const bar=forms[0].form_data.denoise.bar,label=bar.querySelector('.name_space_left');if(label)label.textContent=({idle:'降噪（OIDN Small）',loading:'降噪（加载中）',running:'降噪（处理中）',ready:'降噪（完成）',error:'降噪（不可用）'})[state];bar.title=error||'OIDN Small · HDR + 底色 + 法线';}); }
+   try { session = new runtime.RenderSession(root.querySelector('canvas'), updateStatus,(state,error)=>{const bar=forms[0].form_data.denoise.bar,label=bar.querySelector('.name_space_left');if(label)label.textContent='降噪';bar.title=error||({idle:'OIDN HDR · HDR + 底色 + 法线',loading:'加载中',running:'处理中',ready:'降噪完成',error:'降噪不可用'})[state]||'';}); }
    catch (e) { host.remove();forms.forEach(f=>f.delete());notify('无法创建 GPU 渲染器：' + e.message); return; }
    renderWindow = {host, session, root, forms,project:Project}; pluginInstance.renderSession = session;
    const viewport=root.querySelector('[name=viewport]'),canvas=root.querySelector('[name=render_image]'),peak=root.querySelector('[name=focus_peaking]');
@@ -359,7 +358,7 @@
      catch (e) { updateStatus('渲染准备失败：' + e.message); }
      finally { loading = false; settings.inert = false; root.querySelectorAll('button').forEach(el => el.disabled = false); syncPause(); }
    };
-   forms[0].on('change', ({changed_keys = []}) => { if (loading) return; rememberRenderSettings(options()); if (changed_keys.includes('samples')||changed_keys.includes('adaptive')) { session.samplesGoal = options().samples;session.options.adaptive=options().adaptive; session.reset(); syncPause(); } if(changed_keys.includes('denoise'))session.setDenoise(options().denoise); });
+   forms[0].on('change', ({changed_keys = []}) => { if (loading) return; rememberRenderSettings(options()); if (changed_keys.includes('samples')) { session.samplesGoal = options().samples;session.reset(); syncPause(); } if(changed_keys.includes('denoise'))session.setDenoise(options().denoise); });
    forms[1].on('change', () => { if (loading) return; const o=options(); rememberRenderSettings(o); session.setSize(o.width,o.height); fitPreview();session.reset();syncPause(); });
    forms[2].on('change', () => { if (loading) return; rememberRenderSettings(options()); clearTimeout(renderWindow.refreshTimer); renderWindow.refreshTimer=setTimeout(()=>{session.setEnvironmentOptions(options());syncPause();},200); });
    forms[3].on('change',({changed_keys=[]}={})=>{if(loading)return;const v=forms[3].getResult();if(!changed_keys.length||changed_keys.some(k=>k!=='focus_peaking')){session.setCameraOptions(v);rememberRenderCamera();syncPause();}if(!changed_keys.length||changed_keys.includes('focus_peaking')||changed_keys.includes('dof_enabled')||changed_keys.includes('projection')){if(v.focus_peaking!=null&&(!changed_keys.length||changed_keys.includes('focus_peaking')))localStorage.setItem(ID+'_focus_peaking',String(!!v.focus_peaking));session.setFocusPeaking(v.focus_peaking??(localStorage.getItem(ID+'_focus_peaking')==='true'),peak);}});
@@ -432,7 +431,7 @@ if c['ortho']: cam.type='ORTHO'; cam.ortho_scale=c['scale']*max(1,s.render.resol
 else: cam.sensor_fit='VERTICAL'; cam.angle=math.radians(c['fov'])
 s.render.filepath=d['output']; bpy.ops.wm.save_as_mainfile(filepath=d['output']+'.blend'); bpy.ops.render.render(write_still=True)
 `;
- Plugin.register(ID, {title: 'Blockbench Renderer', author: 'Codex', description: 'PBR 绘画、大纲光源、实时 PBR 显示模式与 GPU 路径追踪渲染', icon: 'light_mode', version: '0.3.0', min_version: '5.0.0', variant: 'desktop',
+ Plugin.register(ID, {title: 'Blockbench Renderer', author: 'Codex', description: 'PBR 绘画、大纲光源、实时 PBR 显示模式与 GPU 路径追踪渲染', icon: 'light_mode', version: '0.4.0', min_version: '5.0.0', variant: 'desktop',
  onload() {
    pluginInstance = this;
    this.cameraProperty = new Property(ModelProject,'object','pbr_render_camera',{default:{}});
