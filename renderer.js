@@ -2,7 +2,7 @@
 import * as T from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RectAreaLightTexturesLib } from 'three/addons/lights/RectAreaLightTexturesLib.js';
-import { PhysicalSpotLight, PhysicalCamera } from 'three-gpu-pathtracer';
+import { PhysicalSpotLight, PhysicalCamera, FogVolumeMaterial } from 'three-gpu-pathtracer';
 import { WebGPUPathTracer } from 'three-gpu-pathtracer/webgpu';
 import { GenerateMeshBVHWorker } from 'three-mesh-bvh/worker';
 import { EmbeddedOIDN } from './oidn.js';
@@ -103,7 +103,7 @@ export class RenderSession {
   }
   async loadScene(data,options){
     const token=++this.generation;this.clearScene();this.data=data;this.options={...options};this.failed=false;this.samplesGoal=options.samples;
-    this.ignoredFog=(data.volumes||[]).filter(v=>Number(v.density)>0).length;
+    this.fogCount=0;
     this.denoiseEnabled=options.denoise!==false;this.denoiseError=null;this.denoiseStarted=0;
     await this.init();if(this.disposed||token!==this.generation)return;
     this.validateOutputSize(...dimensions(options.width,options.height,'high'));
@@ -138,6 +138,15 @@ export class RenderSession {
       const material = materialTable[item.material] || this.keep(new T.MeshStandardMaterial({color: item.color || '#ffffff', roughness: 0.6, side: T.DoubleSide}));
       const mesh = new T.Mesh(geometry, material); mesh.castShadow = mesh.receiveShadow = true; scene.add(mesh);
     }
+    for(const volume of data.volumes||[]){
+      const density=Math.max(0,Number(volume.density)||0);if(!density)continue;
+      const geometry=this.keep(new T.BoxGeometry(1,1,1));
+      const material=this.keep(new FogVolumeMaterial({color:'#ffffff'}));material.density=density;
+      const mesh=new T.Mesh(geometry,material);
+      const basis=new T.Matrix4().makeRotationX(Math.PI/2).scale(new T.Vector3(1/16,1/16,1/16));
+      mesh.matrix.copy(basis.multiply(new T.Matrix4().fromArray(volume.matrix)));
+      mesh.matrixAutoUpdate=false;mesh.userData.fogVolume=true;scene.add(mesh);this.fogCount++;
+    }
     const bounds = new T.Box3().setFromObject(scene);
     if (bounds.isEmpty()) throw Error('当前工程没有可见模型');
     const size = bounds.getSize(new T.Vector3()), center = bounds.getCenter(new T.Vector3()), span = Math.max(size.x, size.y, size.z, 0.1);
@@ -155,11 +164,10 @@ export class RenderSession {
     this.camera.lookAt(new T.Vector3().fromArray(c.target)); this.camera.updateMatrixWorld();
     this.controls = new OrbitControls(this.camera, this.canvas); this.controls.target.fromArray(c.target); this.controls.update();
 
-    // Fog data is retained but omitted until upstream implements the WebGPU medium.
     this.onStatus('正在建立 WebGPU 光追加速结构…');
     const pt=this.pathTracer=new WebGPUPathTracer(this.renderer);
-    pt.asyncCompile=true;pt.maxBounces=6;pt.maxSamples=this.samplesGoal;pt.clampIndirect=0;pt.filterGlossyFactor=.5;pt.dynamicLowRes=true;pt.adaptiveDynamicRes=true;
-    pt.adaptiveFrameBudget=this.device.features.has('timestamp-query');pt.targetFrameTime=24;pt.renderDelay=220;pt.fadeDuration=0;pt.lowResScale=.25;
+    pt.maxBounces=6;pt.maxFogBounces=1;pt.maxSamples=this.samplesGoal;pt.clampIndirect=0;pt.filterGlossyFactor=.5;pt.dynamicLowRes=true;pt.interpolateDisplay=false;
+    pt.adaptiveFrameBudget=this.device.features.has('timestamp-query');pt.targetFrameTime=24;pt.renderDelay=220;pt.fadeDuration=0;
     this.denoiser=new EmbeddedOIDN(this.onDenoiseState);
     this.denoiser.addEventListener('error',e=>{this.denoiseError=String(e.error?.message||e.error||'降噪失败');this.onDenoiseState('error',this.denoiseError);this.onStatus('WebGPU 降噪失败，请关闭降噪后重试');});
     pt.addEventListener('progress',e=>{
@@ -170,7 +178,7 @@ export class RenderSession {
       else if(e.stage==='rendering'&&e.samples){this.samples=Math.floor(e.samples.avg||0);this.minSamples=Math.floor(e.samples.min||0);this.onStatus(this.samples+'/'+this.samplesGoal+'采样 · WebGPU');}
     });
     pt.addEventListener('complete',()=>{if(this.disposed)return;this.completed=true;this.samples=this.minSamples=this.samplesGoal;this.onStatus(this.samplesGoal+'/'+this.samplesGoal+'采样 · WebGPU');if(this.denoiseEnabled)this.onDenoiseState('ready');});
-    pt.setBVHWorker(GenerateMeshBVHWorker);await pt.setSceneAsync(scene,this.camera);
+    pt.setBVHWorker(GenerateMeshBVHWorker);await pt.setScene(scene,this.camera);
     if(this.disposed||token!==this.generation)return;
     if(this.denoiseEnabled)pt.setDenoiser(this.denoiser);
     this.controls.addEventListener('change',()=>{if(!this.ready)return;pt.updateCamera();this.resetState();this.peaking.dirty=true;});

@@ -1,6 +1,6 @@
 {
   "name": "blockbench_renderer",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "scripts": {
     "build": "node build.cjs",
@@ -10,9 +10,8 @@
   "dependencies": {
     "oidn-webgpu": "0.6.2",
     "three": "0.187.0",
-    "three-gpu-pathtracer": "0.0.28",
-    "three-mesh-bvh": "0.9.17",
-    "xatlas-web": "0.1.0"
+    "three-gpu-pathtracer": "https://codeload.github.com/gkjohnson/three-gpu-pathtracer/tar.gz/77bd8baf4f062bba0965f11edab4a06e58b51037",
+    "three-mesh-bvh": "0.10.0"
   },
   "devDependencies": {
     "esbuild": "0.25.0",
