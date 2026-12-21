@@ -1,10 +1,9 @@
 # Blockbench Renderer
 
-![渲染作品](./docs/showcase4.png)
+![渲染作品](./docs/showcase.png)
 
 **为 Blockbench 添加内置的 WebGPU 光线追踪渲染器。**
 
-![体积光效果](./docs/showcase3.png)
 ![陶瓷与金属材质](./docs/shwocase1.png)
 ![场景渲染](./docs/showcase2.png)
 
@@ -24,7 +23,7 @@
 - 「应用到整张材质」可批量填充当前材质属性。
 - 「保存 PBR 贴图」可将材质贴图保存为 PNG。
 
-贴图使用 `_metallic.png`、`_roughness.png` 和 `_brightness.png` 后缀，与基础颜色贴图保持相同尺寸及纹理组。基础颜色的 Alpha 控制透明度，自发光颜色取自基础颜色。
+三个材质属性合并在一张 `_pbr.png` 中：**R = 自发光、G = 粗糙度、B = 金属度**，以线性数据读取，与基础颜色贴图保持相同尺寸及纹理组。绘画、整张填充、吸管和 UV 模板重排均同步处理三个通道。基础颜色的 Alpha 控制透明度，自发光颜色取自基础颜色。
 
 ## 光源
 

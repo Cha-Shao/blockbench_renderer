@@ -49,6 +49,7 @@
  const paintSliders = {};
  let originalTemplate, templateSync;
  const pbrChannels=['metallic','roughness','brightness'];
+ const pbrComponents={brightness:0,roughness:1,metallic:2};
  function facePixels(face,texture,width=texture.canvas.width,height=texture.canvas.height) {
    const sx=width/texture.getUVWidth(),sy=height/texture.getUVHeight();
    if(Array.isArray(face.uv)) {
@@ -70,29 +71,29 @@
        const u=((b[1]-c[1])*(x+.5-c[0])+(c[0]-b[0])*(y+.5-c[1]))/det;
        const v=((c[1]-a[1])*(x+.5-c[0])+(a[0]-c[0])*(y+.5-c[1]))/det,z=1-u-v;
        if(u< -1e-6||v< -1e-6||z< -1e-6)continue;
-       const n=(y*w+x)*4;let sample=value;
+       const n=(y*w+x)*4;let sample=-1;
        if(source&&from?.length===to.length) {
          const p=ids.map(j=>from[j]),px=Math.floor(u*p[0][0]+v*p[1][0]+z*p[2][0]),py=Math.floor(u*p[0][1]+v*p[1][1]+z*p[2][1]);
-         if(px>=0&&py>=0&&px<source.width&&py<source.height)sample=source.data[(py*source.width+px)*4];
+         if(px>=0&&py>=0&&px<source.width&&py<source.height)sample=(py*source.width+px)*4;
        }
-       d[n]=d[n+1]=d[n+2]=sample;d[n+3]=255;
+       for(let k=0;k<3;k++)d[n+k]=sample<0?value[k]:source.data[sample+k];d[n+3]=255;
      }
    }
  }
  function syncTemplateMaps({texture,elements,resolution_multiplier=1}) {
    if(!templateSync||!texture||isMap(texture))return;
    const state=templateSync,defaults=values();state.result=[];
-   for(const channel of pbrChannels) {
+   for(const channel of ['pbr']) {
      const existing=map(texture,channel,false),old=state.maps.get(texture.uuid)?.[channel];
      const canvas=document.createElement('canvas');canvas.width=Math.max(texture.canvas.width,Math.round(texture.getUVWidth()*resolution_multiplier));canvas.height=Math.max(texture.canvas.height,Math.round(texture.getUVHeight()*resolution_multiplier));
-     const ctx=canvas.getContext('2d'),fallback=channel==='roughness'?128:0;
-     ctx.fillStyle=`rgb(${fallback},${fallback},${fallback})`;ctx.fillRect(0,0,canvas.width,canvas.height);
+     const ctx=canvas.getContext('2d'),fallback=[0,128,0];
+     ctx.fillStyle=`rgb(${fallback.join(',')})`;ctx.fillRect(0,0,canvas.width,canvas.height);
      if(old){const copy=document.createElement('canvas');copy.width=old.width;copy.height=old.height;copy.getContext('2d').putImageData(old,0,0);ctx.drawImage(copy,0,0);}
      const output=ctx.getImageData(0,0,canvas.width,canvas.height);
      for(const element of elements)for(const [key,face]of Object.entries(element.faces||{})) {
        if(face.getTexture()!==texture)continue;
        const before=state.faces.get(element.uuid+':'+key),source=before&&state.maps.get(before.texture)?.[channel];
-       remapPixels(output,source,before?.points,facePixels(face,texture,canvas.width,canvas.height),source?fallback:Math.round(defaults[channel]*255));
+       remapPixels(output,source,before?.points,facePixels(face,texture,canvas.width,canvas.height),source?fallback:[defaults.brightness,defaults.roughness,defaults.metallic].map(v=>Math.round(v*255)));
      }
      ctx.putImageData(output,0,0);
      const result=existing||createMap(texture,channel,canvas);
@@ -104,8 +105,8 @@
  let writing = false, lightPreview, renderWindow, pluginInstance, fileSystem;
  const listeners = [];
  const clamp = v => Math.max(0, Math.min(1, Number(v) || 0));
- const baseName = t => t.name.replace(/\.png$/i, '').replace(/_(roughness|metallic|brightness)$/i, '');
- const isMap = t => !!t?.pbr_map_channel || /_(roughness|metallic|brightness)(\.png)?$/i.test(t?.name||'');
+ const baseName = t => t.name.replace(/\.png$/i, '').replace(/_pbr$/i, '');
+ const isMap = t => t?.pbr_map_channel==='pbr' || /_pbr(\.png)?$/i.test(t?.name||'');
  const textureGroup = t => t?.group || '';
  function createMap(t,channel,canvas) {
    return new Texture({name:baseName(t)+'_'+channel+'.png',group:textureGroup(t),pbr_map_owner:t.uuid,pbr_map_channel:channel,uv_width:t.getUVWidth(),uv_height:t.getUVHeight(),keep_size:true}).fromDataURL(canvas.toDataURL()).add(false);
@@ -113,17 +114,17 @@
  const notify = s => Blockbench.showQuickMessage(s, 3500);
  function on(event, fn) { Blockbench.on(event, fn); listeners.push([event, fn]); }
  function source() { return Texture.selected && !isMap(Texture.selected) ? Texture.selected : null; }
- function map(t, channel, create = true) {
+ function map(t, channel = 'pbr', create = true) {
    if(!t||isMap(t))return null;
    const name = baseName(t) + '_' + channel, group=textureGroup(t);
    const members=Texture.all.filter(x=>textureGroup(x)===group);
    let result=members.find(x=>x.pbr_map_owner===t.uuid&&x.pbr_map_channel===channel);
-   // Old projects have name-only maps. Adopt only unambiguous matches inside this group.
+   // Resolve imported packed maps only when the base name is unique inside this group.
    if(!result&&members.filter(x=>!isMap(x)&&baseName(x)===baseName(t)).length===1)result=members.find(x=>!x.pbr_map_owner&&x.name.replace(/\.png$/i,'')===name);
    if (!result && create) {
      const c = document.createElement('canvas'); c.width = t.width; c.height = t.height;
-     const ctx = c.getContext('2d'), v = channel === 'roughness' ? 128 : 0;
-     ctx.fillStyle = `rgb(${v},${v},${v})`; ctx.fillRect(0, 0, c.width, c.height);
+     const ctx = c.getContext('2d');
+     ctx.fillStyle = 'rgb(0,128,0)'; ctx.fillRect(0, 0, c.width, c.height);
      result = createMap(t,channel,c);
    }
    return result;
@@ -135,28 +136,26 @@
    const bases=groupWide&&group?group.getTextures().filter(x=>!isMap(x)):t?[t]:[];
    if(!bases.length)return notify(groupWide?'请先选择纹理组中的贴图':'请先选择基础颜色贴图');
    if(groupWide&&!group)return notify('请先选择纹理组中的贴图');
-   const existing=[...new Set(bases.flatMap(t=>pbrChannels.map(k=>map(t,k,false)).filter(Boolean)))];
+   const existing=[...new Set(bases.map(t=>map(t,'pbr',false)).filter(Boolean))];
    Undo.initEdit({textures:existing,bitmap:true});
    const v=values(),maps=[];
-   for(const base of bases)for(const key of pbrChannels){
-     const m=map(base,key);maps.push(m);
-     m.edit(c=>{const ctx=c.getContext('2d'),n=Math.round(v[key]*255);ctx.fillStyle=`rgb(${n},${n},${n})`;ctx.fillRect(0,0,c.width,c.height);},{no_undo:true});
+   for(const base of bases){
+     const m=map(base);maps.push(m);
+     m.edit(c=>{const ctx=c.getContext('2d');ctx.fillStyle=`rgb(${[v.brightness,v.roughness,v.metallic].map(n=>Math.round(n*255)).join(',')})`;ctx.fillRect(0,0,c.width,c.height);},{no_undo:true});
    }
    Undo.finishEdit(groupWide?'设置纹理组 PBR 材质':'设置 PBR 材质',{textures:[...new Set(maps)],bitmap:true});
    viewportSystem?.invalidate();
  }
  function saveMaps() {
    const t = source(); if (!t) return notify('请先选择基础颜色贴图');
-   const fs = fileSystem || (fileSystem = require('fs', {message: '保存粗糙度、金属度和自发光 PNG。内置渲染不需要此权限。'})), path = require('path');
+   const fs = fileSystem || (fileSystem = require('fs', {message: '保存 RGB 合并的 PBR PNG。内置渲染不需要此权限。'})), path = require('path');
    if (!fs) return notify('未允许保存文件');
    const save = dir => {
      const group=t.getGroup?.();
      if(group){const safe=group.name.replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').replace(/[. ]+$/,'')||'group';dir=path.join(dir,safe+'_'+group.uuid.slice(0,8));fs.mkdirSync(dir,{recursive:true});}
-     for (const k of ['roughness', 'metallic', 'brightness']) {
-       const m = map(t, k), file = path.join(dir, baseName(t) + '_' + k + '.png');
-       fs.writeFileSync(file, Buffer.from(m.getBase64(), 'base64')); m.path = file; m.saved = true;
-     }
-     notify('已保存粗糙度、金属度和自发光 PNG');
+     const m = map(t), file = path.join(dir, baseName(t) + '_pbr.png');
+     fs.writeFileSync(file, Buffer.from(m.getBase64(), 'base64')); m.path = file; m.saved = true;
+     notify('已保存 PBR PNG（R 自发光 / G 粗糙度 / B 金属度）');
    };
    if (t.path && fs.existsSync(t.path)) save(path.dirname(t.path));
    else { const dir = Blockbench.pickDirectory({title: '选择 PBR 贴图保存目录'}); if (dir) save(dir); }
@@ -166,7 +165,7 @@
    const fs = dir ? require('fs') : null, path = dir ? require('path') : null, materials = {}, meshes = [];
    Texture.all.filter(t => !isMap(t)).forEach(t => {
      const entry = {};
-     for (const k of ['color', 'roughness', 'metallic', 'brightness']) {
+     for (const k of ['color', 'pbr']) {
        const m = k === 'color' ? t : map(t, k, false); if (!m) continue;
        if (dir) { const file = path.join(dir, t.uuid + '_' + k + '.png'); fs.writeFileSync(file, Buffer.from(m.getBase64(), 'base64')); entry[k] = file; }
        else entry[k] = m.getDataURL();
@@ -404,12 +403,14 @@ for key, maps in d['materials'].items():
  for channel, file in maps.items():
   t=n.new('ShaderNodeTexImage'); t.image=bpy.data.images.load(file, check_existing=True); t.interpolation='Closest'
   if channel!='color': t.image.colorspace_settings.name='Non-Color'
-  if channel=='brightness':
-   gain=n.new('ShaderNodeMath'); gain.operation='MULTIPLY'; gain.inputs[1].default_value=12; m.node_tree.links.new(t.outputs['Color'],gain.inputs[0]); m.node_tree.links.new(gain.outputs[0],p.inputs['Emission Strength'])
-  else: m.node_tree.links.new(t.outputs['Color'],p.inputs[{'color':'Base Color','roughness':'Roughness','metallic':'Metallic'}[channel]])
+  if channel=='pbr':
+   separate=n.new('ShaderNodeSeparateXYZ'); m.node_tree.links.new(t.outputs['Color'],separate.inputs[0])
+   m.node_tree.links.new(separate.outputs['Y'],p.inputs['Roughness']); m.node_tree.links.new(separate.outputs['Z'],p.inputs['Metallic'])
+   gain=n.new('ShaderNodeMath'); gain.operation='MULTIPLY'; gain.inputs[1].default_value=12; m.node_tree.links.new(separate.outputs['X'],gain.inputs[0]); m.node_tree.links.new(gain.outputs[0],p.inputs['Emission Strength'])
+  else: m.node_tree.links.new(t.outputs['Color'],p.inputs['Base Color'])
   if channel=='color':
    m.node_tree.links.new(t.outputs['Alpha'],p.inputs['Alpha'])
-   if 'brightness' in maps: m.node_tree.links.new(t.outputs['Color'],p.inputs['Emission Color'])
+   if 'pbr' in maps: m.node_tree.links.new(t.outputs['Color'],p.inputs['Emission Color'])
  materials[key]=m
 for item in d['meshes']:
  mesh=bpy.data.meshes.new('Blockbench'); verts=item['vertices']; mesh.from_pydata(verts,[],[(i,i+1,i+2) for i in range(0,len(verts)-2,3)]); mesh.update()
@@ -431,7 +432,7 @@ if c['ortho']: cam.type='ORTHO'; cam.ortho_scale=c['scale']*max(1,s.render.resol
 else: cam.sensor_fit='VERTICAL'; cam.angle=math.radians(c['fov'])
 s.render.filepath=d['output']; bpy.ops.wm.save_as_mainfile(filepath=d['output']+'.blend'); bpy.ops.render.render(write_still=True)
 `;
- Plugin.register(ID, {title: 'Blockbench Renderer', author: 'Codex', description: 'PBR 绘画、大纲光源、实时 PBR 显示模式与 GPU 路径追踪渲染', icon: 'light_mode', version: '0.5.1', min_version: '5.0.0', variant: 'desktop',
+ Plugin.register(ID, {title: 'Blockbench Renderer', author: 'Codex', description: 'PBR 绘画、大纲光源、实时 PBR 显示模式与 GPU 路径追踪渲染', icon: 'light_mode', version: '1.0.0', min_version: '5.0.0', variant: 'desktop',
  onload() {
    pluginInstance = this;
    this.cameraProperty = new Property(ModelProject,'object','pbr_render_camera',{default:{}});
@@ -453,13 +454,13 @@ s.render.filepath=d['output']; bpy.ops.wm.save_as_mainfile(filepath=d['output']+
      if(settings.color_picker_tool_switch.value&&t.ctx.getImageData(Math.floor(x),Math.floor(y),1,1).data[3]===0)return result;
      const width=t.canvas.width,height=t.canvas.height;
      if(x<0||y<0||x>=width||y>=height)return result;
-     for(const key of ['metallic','roughness','brightness']) {
-       const m=map(t,key,false);
+     for(const key of pbrChannels) {
+       const m=map(t,'pbr',false);
        let value=key==='roughness'?0.5:0;
        if(m?.canvas?.width&&m.canvas.height) {
          const px=Math.min(m.canvas.width-1,Math.floor(x*m.canvas.width/width));
          const py=Math.min(m.canvas.height-1,Math.floor(y*m.canvas.height/height));
-         value=m.canvas.getContext('2d').getImageData(px,py,1,1).data[0]/255;
+         value=m.canvas.getContext('2d').getImageData(px,py,1,1).data[pbrComponents[key]]/255;
        }
        paintSliders[key].setValue(clamp(value));
      }
@@ -472,7 +473,7 @@ s.render.filepath=d['output']; bpy.ops.wm.save_as_mainfile(filepath=d['output']+
    UndoSystem.prototype.initEdit = function(aspects, ...args) {
      if(templateSync&&aspects?.bitmap)aspects={...aspects,textures:[...new Set([...(aspects.textures||[]),...templateSync.textures])]};
      if (box.querySelector('[name=paint]').checked && aspects?.bitmap && aspects.textures && !writing) {
-       const extra = aspects.textures.filter(t => !isMap(t)).flatMap(t => [map(t, 'roughness'), map(t, 'metallic'), map(t, 'brightness')]);
+       const extra = aspects.textures.filter(t => !isMap(t)).map(t => map(t));
        aspects = {...aspects, textures: [...new Set([...aspects.textures, ...extra])]};
      }
      return originalInit.call(this, aspects, ...args);
@@ -481,7 +482,7 @@ s.render.filepath=d['output']; bpy.ops.wm.save_as_mainfile(filepath=d['output']+
    TextureGenerator.generateTemplate=async function(...args) {
      const state={maps:new Map(),faces:new Map(),textures:[]};
      for(const t of Texture.all.filter(t=>!isMap(t))){
-       const channels={};for(const key of pbrChannels){const m=map(t,key,false);if(m){channels[key]=m.canvas.getContext('2d').getImageData(0,0,m.canvas.width,m.canvas.height);state.textures.push(m);}}
+       const channels={};for(const key of ['pbr']){const m=map(t,key,false);if(m){channels[key]=m.canvas.getContext('2d').getImageData(0,0,m.canvas.width,m.canvas.height);state.textures.push(m);}}
        state.maps.set(t.uuid,channels);
      }
      for(const element of Outliner.elements)for(const [key,face]of Object.entries(element.faces||{})){const t=face.getTexture();if(t&&!isMap(t))state.faces.set(element.uuid+':'+key,{texture:t.uuid,points:facePixels(face,t)});}
@@ -514,10 +515,10 @@ s.render.filepath=d['output']; bpy.ops.wm.save_as_mainfile(filepath=d['output']+
          finally { if (changePixel) brush.changePixel = changePixel;finishFill?.(); }
          const after = ctx.getImageData(0, 0, canvas.width, canvas.height), v = values();
          writing = true;
-         try { for (const k of ['roughness', 'metallic', 'brightness']) {
-           const m = map(t, k); if (m.width !== canvas.width || m.height !== canvas.height) continue;
-           m.edit(c => { const mc = c.getContext('2d'), pixels = mc.getImageData(0, 0, c.width, c.height); for (let i = 0; i < after.data.length; i += 4) { if (coverage[i/4] || before.data[i] !== after.data[i] || before.data[i+1] !== after.data[i+1] || before.data[i+2] !== after.data[i+2] || before.data[i+3] !== after.data[i+3]) { const n = Math.round(v[k] * 255); pixels.data[i] = pixels.data[i+1] = pixels.data[i+2] = n; pixels.data[i+3] = 255; } } mc.putImageData(pixels, 0, 0); }, {no_undo: true});
-         }} finally { writing = false; }
+         try {
+           const m = map(t);
+           if(m.width === canvas.width && m.height === canvas.height)m.edit(c => { const mc = c.getContext('2d'), pixels = mc.getImageData(0, 0, c.width, c.height); for (let i = 0; i < after.data.length; i += 4) { if (coverage[i/4] || before.data[i] !== after.data[i] || before.data[i+1] !== after.data[i+1] || before.data[i+2] !== after.data[i+2] || before.data[i+3] !== after.data[i+3]) { for(const key of pbrChannels)pixels.data[i+pbrComponents[key]]=Math.round(v[key]*255); pixels.data[i+3] = 255; } } mc.putImageData(pixels, 0, 0); }, {no_undo: true});
+         } finally { writing = false; }
          return result;
        };
        return originalEdit.call(this, t, wrapped, options);

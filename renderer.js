@@ -112,14 +112,12 @@ export class RenderSession {
     this.rawEnvironment=this.keep(environment(Number(options.world)||0,options.worldColor));scene.environment=this.rawEnvironment;scene.background=options.transparent?null:new T.Color('#252a35');
     const materialTable = {};
     for (const [id, maps] of Object.entries(data.materials)) {
-      const m = this.keep(new T.MeshStandardMaterial({roughness: 0.5, metalness: maps.metallic ? 1 : 0, side: T.DoubleSide}));
+      const m = this.keep(new T.MeshStandardMaterial({roughness: 0.5, metalness: maps.pbr ? 1 : 0, side: T.DoubleSide}));
       let brightness;
       for (const [channel, url] of Object.entries(maps)) {
         const texture = await this.loadTexture(url, channel === 'color', token);
         if (channel === 'color') { m.map = texture; m.transparent = true; m.alphaTest = 0; }
-        if (channel === 'roughness') { m.roughnessMap = texture; m.roughness = 1; }
-        if (channel === 'metallic') m.metalnessMap = texture;
-        if (channel === 'brightness') brightness = texture;
+        if (channel === 'pbr') { m.roughnessMap = m.metalnessMap = texture; m.roughness = 1; brightness = texture; }
       }
       if (brightness && m.map) {
         const e = emissionMap(T, m.map.image, brightness.image);

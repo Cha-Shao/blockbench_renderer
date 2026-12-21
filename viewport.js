@@ -11,9 +11,9 @@ function installPBRViewport(getLights) {
   function material(base){
     if(materials.has(base))return materials.get(base);
     const t=Texture.all.find(t=>!isMap(t)&&t.getOwnMaterial()?.map===base.map);
-    const rough=t?map(t,'roughness',false):null,metal=t?map(t,'metallic',false):null;
-    const m=new THREE.MeshStandardMaterial({color:t?'#ffffff':(base.color||'#b0b0b0'),map:texture(t,true),roughnessMap:texture(rough),metalnessMap:texture(metal),roughness:rough?1:0.5,metalness:metal?1:0,side:base.side,transparent:!!t,alphaTest:1/255,visible:base.visible!==false});
-    const brightness=t?map(t,'brightness',false):null;
+    const packed=t?map(t,'pbr',false):null;
+    const m=new THREE.MeshStandardMaterial({color:t?'#ffffff':(base.color||'#b0b0b0'),map:texture(t,true),roughnessMap:texture(packed),metalnessMap:texture(packed),roughness:packed?1:0.5,metalness:packed?1:0,side:base.side,transparent:!!t,alphaTest:1/255,visible:base.visible!==false});
+    const brightness=packed;
     if(brightness){const runtime=getNativeRuntime(),e=runtime.emissionMap(THREE,t.canvas,brightness.canvas);m.emissiveMap=e.texture;m.emissive.set('#ffffff');m.emissiveIntensity=runtime.EMISSION_GAIN;m.userData.pbrEmission=e;}
     if(t)m.userData.pbrTextureUUID=t.uuid;
     materials.set(base,m);return m;
@@ -58,7 +58,7 @@ function installPBRViewport(getLights) {
   }
   const controllers=[Cube.preview_controller,Mesh.preview_controller];controllers.forEach(c=>c.on('update_faces',apply));
   listen('change_view_mode',apply);listen('select_project',apply);listen('unselect_project',disable);
-  listen('edit_texture',({texture:t})=>{const m=textures.get(t.uuid);if(m){m.image=t.canvas;m.needsUpdate=true;}if(!enabled)return;for(const mat of materials.values()){const base=Texture.all.find(x=>x.uuid===mat.userData.pbrTextureUUID);if(!base)continue;const brightness=map(base,'brightness',false);if(!brightness||(base!==t&&brightness!==t))continue;const runtime=getNativeRuntime(),e=runtime.emissionMap(THREE,base.canvas,brightness.canvas);mat.emissiveMap?.dispose();mat.emissiveMap=e.texture;mat.emissive.set('#ffffff');mat.emissiveIntensity=runtime.EMISSION_GAIN;mat.userData.pbrEmission=e;mat.needsUpdate=true;emissionKey='';}apply();});
+  listen('edit_texture',({texture:t})=>{const m=textures.get(t.uuid);if(m){m.image=t.canvas;m.needsUpdate=true;}if(!enabled)return;for(const mat of materials.values()){const base=Texture.all.find(x=>x.uuid===mat.userData.pbrTextureUUID);if(!base)continue;const brightness=map(base,'pbr',false);if(!brightness||(base!==t&&brightness!==t))continue;const runtime=getNativeRuntime(),e=runtime.emissionMap(THREE,base.canvas,brightness.canvas);mat.emissiveMap?.dispose();mat.emissiveMap=e.texture;mat.emissive.set('#ffffff');mat.emissiveIntensity=runtime.EMISSION_GAIN;mat.userData.pbrEmission=e;mat.needsUpdate=true;emissionKey='';}apply();});
   listen('add_texture',()=>{if(enabled){disable();apply();}});listen('remove_texture',()=>{if(enabled){disable();apply();}});
   const timer=setInterval(apply,250);apply();
   return {mode,apply,invalidate(){if(enabled){disable();apply();}},dispose(){clearInterval(timer);if(Project?.view_mode===mode)bar.change('textured');disable();if(bar.value===mode)bar.value='textured';controllers.forEach(c=>c.removeListener('update_faces',apply));hooks.forEach(([e,f])=>Blockbench.removeListener(e,f));delete bar.options[mode];bar.values=bar.values.filter(v=>v!==mode);bar.nodes.forEach(n=>n.querySelector('[key="'+mode+'"]')?.remove());}};
